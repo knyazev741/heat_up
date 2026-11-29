@@ -8,7 +8,8 @@ import sqlite3
 import json
 import logging
 import random
-import hashlib
+import hmac
+import secrets
 from datetime import datetime, timedelta
 from typing import List, Dict, Any, Optional
 from pathlib import Path
@@ -618,6 +619,14 @@ def init_database():
             cursor.execute("ALTER TABLE personas ADD COLUMN behavioral_profile TEXT")
 
         conn.commit()
+
+    # Additive continuous Program / WorkAssignment schema.
+    from work import init_work_tables
+    init_work_tables()
+    from model_assignments import init_model_assignment_tables
+    init_model_assignment_tables()
+    from action_intents import init_action_tables
+    init_action_tables()
 
     logger.info("Database initialized successfully")
 
@@ -1395,18 +1404,18 @@ def generate_behavioral_profile(account_id: int, persona_data: Dict[str, Any] = 
     """
     Generate a unique behavioral profile for an account.
 
-    Uses deterministic seed based on account_id so profile is reproducible.
-    Takes into account persona's activity_level if available.
+    Uses a fresh cryptographically random seed for each new profile.
+    The profile is persisted by get_behavioral_profile, so later runs keep
+    the same behavior without deriving it from account_id or a shared clock.
 
     Args:
-        account_id: Account ID (used as seed)
+        account_id: Account ID owning the profile
         persona_data: Optional persona data for activity_level influence
 
     Returns:
         Behavioral profile dict
     """
-    # Deterministic random based on account_id
-    seed = hashlib.md5(f"behavioral_{account_id}".encode()).hexdigest()
+    seed = secrets.token_hex(32)
     rng = random.Random(seed)
 
     # Activity level modifier: calm=0.8, moderate=1.0, active=1.2
@@ -1449,6 +1458,7 @@ def generate_behavioral_profile(account_id: int, persona_data: Dict[str, Any] = 
     phrases = rng.sample(_FALLBACK_PHRASES_POOL, k=rng.randint(3, 5))
 
     profile = {
+        "random_seed": seed,
         "timing": {
             "min_action_delay": min_action_delay,
             "max_action_delay": max_action_delay,
@@ -1522,6 +1532,12 @@ def get_behavioral_profile(account_id: int) -> Dict[str, Any]:
                 try:
                     profile = json.loads(row["behavioral_profile"])
                     if isinstance(profile, dict) and "timing" in profile:
+                        if not profile.get("random_seed"):
+                            profile["random_seed"] = secrets.token_hex(32)
+                            cursor.execute(
+                                "UPDATE personas SET behavioral_profile = ? WHERE account_id = ?",
+                                (json.dumps(profile, ensure_ascii=False), account_id)
+                            )
                         return profile
                 except (json.JSONDecodeError, TypeError):
                     pass
@@ -1530,11 +1546,17 @@ def get_behavioral_profile(account_id: int) -> Dict[str, Any]:
             persona_data = get_persona(account_id)
             profile = generate_behavioral_profile(account_id, persona_data)
 
-            # Save to DB
-            cursor.execute(
-                "UPDATE personas SET behavioral_profile = ? WHERE account_id = ?",
-                (json.dumps(profile, ensure_ascii=False), account_id)
-            )
+            # Save to DB, including accounts whose persona has not been created yet.
+            if row:
+                cursor.execute(
+                    "UPDATE personas SET behavioral_profile = ? WHERE account_id = ?",
+                    (json.dumps(profile, ensure_ascii=False), account_id)
+                )
+            else:
+                cursor.execute(
+                    "INSERT INTO personas (account_id, behavioral_profile) VALUES (?, ?)",
+                    (account_id, json.dumps(profile, ensure_ascii=False))
+                )
             conn.commit()
 
             logger.info(f"Generated behavioral profile for account {account_id}")
@@ -1543,6 +1565,24 @@ def get_behavioral_profile(account_id: int) -> Dict[str, Any]:
     except Exception as e:
         logger.error(f"Error getting behavioral profile for account {account_id}: {e}")
         return DEFAULT_BEHAVIORAL_PROFILE.copy()
+
+
+def get_daily_activity_count(account_id: int, min_count: int, max_count: int, day=None) -> int:
+    """Return a stable per-day target derived from the persisted independent seed."""
+    profile = get_behavioral_profile(account_id)
+    seed = profile.get("random_seed")
+    if not seed:
+        seed = secrets.token_hex(32)
+        profile["random_seed"] = seed
+        with get_db_connection() as conn:
+            conn.execute(
+                "UPDATE personas SET behavioral_profile = ? WHERE account_id = ?",
+                (json.dumps(profile, ensure_ascii=False), account_id)
+            )
+
+    day_text = (day or datetime.utcnow().date()).isoformat()
+    day_seed = hmac.new(seed.encode(), day_text.encode(), "sha256").hexdigest()
+    return random.Random(day_seed).randint(min_count, max_count)
 
 
 # ========== DISCOVERED CHATS CRUD ==========

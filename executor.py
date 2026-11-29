@@ -6,6 +6,13 @@ from typing import List, Dict, Any
 from telegram_client import TelegramAPIClient
 from config import ACTION_DELAYS
 from database import save_session_action, update_account, get_account, is_chat_joined, can_join_channel, get_behavioral_profile, DEFAULT_BEHAVIORAL_PROFILE
+from action_intents import (
+    begin_episode,
+    complete_action,
+    finish_episode,
+    mark_action_submitted,
+    reserve_action,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -85,7 +92,12 @@ class ActionExecutor:
                 )
 
         logger.info(f"Starting action execution for session {session_id} with {len(actions)} actions" + (" [PASSIVE]" if passive_only else ""))
-        
+
+        ledger_account_id = account_id or (get_account(session_id) or {}).get("id")
+        episode_uuid = None
+        if ledger_account_id:
+            episode_uuid, actions = begin_episode(ledger_account_id, actions)
+
         results = []
         errors = []
         
@@ -98,10 +110,38 @@ class ActionExecutor:
             logger.info(f"Full action: {json.dumps(action, indent=2, ensure_ascii=False)}")
             logger.info("-" * 100)
             
+            replayed = False
             try:
-                result = await self._execute_single_action(session_id, action)
-                success = not result.get("error")
-                
+                request_id = None
+                if episode_uuid:
+                    admission = reserve_action(episode_uuid, ledger_account_id, idx, action)
+                    request_id = admission.request_id
+                    if not admission.allowed:
+                        replayed = True
+                        result = admission.result
+                        success = admission.success
+                        if not success and not result.get("error"):
+                            result = {
+                                **result,
+                                "error": result.get("message") or "action_failed",
+                            }
+                    elif not mark_action_submitted(request_id):
+                        result = {"error": "action_outcome_unknown", "unknown": True}
+                        success = False
+                        complete_action(request_id, outcome="UNKNOWN", task_error=result)
+                    else:
+                        result = await self._execute_single_action(session_id, action)
+                        success = not result.get("error")
+                        complete_action(
+                            request_id,
+                            outcome="SUCCEEDED" if success else "FAILED",
+                            result=result if success else None,
+                            task_error=None if success else result,
+                        )
+                else:
+                    result = await self._execute_single_action(session_id, action)
+                    success = not result.get("error")
+
                 results.append({
                     "step": idx,
                     "action": action,
@@ -128,6 +168,8 @@ class ActionExecutor:
                             record_freeze_event(session_id, freeze_source="rpc_error")
                         except Exception as je:
                             logger.error(f"Failed to record freeze event: {je}")
+                        if episode_uuid:
+                            finish_episode(episode_uuid)
                         return {
                             "session_id": session_id,
                             "total_actions": len(actions),
@@ -145,6 +187,8 @@ class ActionExecutor:
                         logger.error(f"🚨 CRITICAL SESSION ERROR: {critical_error}")
                         logger.error(f"🚨 Marking session {session_id} as DELETED and stopping execution")
                         update_account(session_id, is_deleted=True)
+                        if episode_uuid:
+                            finish_episode(episode_uuid)
                         return {
                             "session_id": session_id,
                             "total_actions": len(actions),
@@ -159,22 +203,29 @@ class ActionExecutor:
                 else:
                     logger.info(f"✅ ACTION SUCCEEDED: {action_type}")
                     logger.info(f"Result: {json.dumps(result, indent=2, ensure_ascii=False)}")
-                    
-                    # Save successful action to database
-                    try:
-                        save_session_action(
-                            session_id=session_id,
-                            action_type=action_type,
-                            action_data=json.dumps(action)
-                        )
-                        logger.debug("Saved action to database")
-                    except Exception as db_error:
-                        logger.error(f"Failed to save action to database: {db_error}")
+
+                    # Do not duplicate history when replaying a persisted success.
+                    if not replayed:
+                        try:
+                            save_session_action(
+                                session_id=session_id,
+                                action_type=action_type,
+                                action_data=json.dumps(action)
+                            )
+                            logger.debug("Saved action to database")
+                        except Exception as db_error:
+                            logger.error(f"Failed to save action to database: {db_error}")
                 
                 logger.info("=" * 100)
                 
             except Exception as e:
                 logger.error(f"Unexpected error executing action {action_type}: {str(e)}")
+                if episode_uuid and request_id:
+                    complete_action(
+                        request_id,
+                        outcome="UNKNOWN",
+                        task_error={"message": str(e), "type": type(e).__name__},
+                    )
                 errors.append({
                     "step": idx,
                     "action": action_type,
@@ -202,8 +253,10 @@ class ActionExecutor:
             f"{summary['successful_actions']}/{summary['total_actions']} successful"
         )
         
+        if episode_uuid:
+            finish_episode(episode_uuid)
         return summary
-    
+
     async def _execute_single_action(
         self, 
         session_id: str, 

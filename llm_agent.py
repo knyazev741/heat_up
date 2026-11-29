@@ -5,6 +5,7 @@ from datetime import datetime
 from openai import OpenAI
 from config import settings, CHANNEL_POOL, BOTS_POOL, WARMUP_GUIDELINES, RED_FLAGS, GREEN_FLAGS
 from database import get_session_summary, get_session_history, get_account, get_persona, get_relevant_chats, get_pending_incoming_dms, get_behavioral_profile, DEFAULT_BEHAVIORAL_PROFILE
+from model_assignments import resolve_model
 
 logger = logging.getLogger(__name__)
 
@@ -561,6 +562,7 @@ class ActionPlannerAgent:
             bp = get_behavioral_profile(account_id) if account_id else DEFAULT_BEHAVIORAL_PROFILE
             temp_offset = bp.get("llm", {}).get("temperature_offset", -0.05)
             temperature = max(0.7, min(1.2, 1.0 + temp_offset))
+            self.model = resolve_model(account_id, "PLANNER")
 
             response = self.client.chat.completions.create(
                 model=self.model,

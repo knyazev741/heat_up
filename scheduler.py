@@ -16,6 +16,7 @@ from llm_agent import ActionPlannerAgent
 from executor import ActionExecutor
 from config import settings
 from safety_switch import is_warmup_actions_paused
+from work import ensure_warmup_program, reconcile_order_activity
 from database import (
     get_accounts_for_warmup,
     get_account,
@@ -33,6 +34,7 @@ from database import (
     cleanup_stale_warmup_locks,
     count_available_chats_for_account,
     get_failed_search_queries,
+    get_daily_activity_count,
     save_search_query
 )
 from admin_sync import sync_session_statuses, get_last_sync_time, save_last_sync_time, sync_helper_accounts, verify_account_status_via_api
@@ -66,11 +68,10 @@ class WarmupScheduler:
         self.started_at = None
         self._task = None
 
-        # Phase 1 settings
-        self.enable_private_conversations = True  # Enable Phase 1.2 DM feature
-        self.enable_group_chats = True  # Enable Phase 1.3 Group chats feature
-        # Phase 2 settings
-        self.enable_real_chat_participation = True  # Enable Phase 2 real chat participation
+        # Social modes are independent rollout gates and fail closed by default.
+        self.enable_private_conversations = settings.warmup_private_conversations_enabled
+        self.enable_group_chats = settings.warmup_group_chats_enabled
+        self.enable_real_chat_participation = settings.warmup_real_chat_participation_enabled
     
     async def start(self):
         """Запустить scheduler"""
@@ -276,11 +277,8 @@ class WarmupScheduler:
         min_daily = account.get("min_daily_activity", 3)
         max_daily = account.get("max_daily_activity", 6)
         
-        # Deterministic daily_count per account per day (stable across cycles)
-        import hashlib
-        day_seed = hashlib.md5(f"{datetime.utcnow().date()}_{account['id']}".encode()).hexdigest()
-        day_rng = random.Random(day_seed)
-        daily_count = day_rng.randint(min_daily, max_daily)
+        # Stable per-day target derived from the persisted independent behavior seed.
+        daily_count = get_daily_activity_count(account["id"], min_daily, max_daily)
         
         # Если никогда не прогревали - точно нужно
         if not last_warmup:
@@ -353,12 +351,8 @@ class WarmupScheduler:
 
             session_id = account["session_id"]
             warmup_stage = account.get("warmup_stage", 1)
+            ensure_warmup_program(account_id)
 
-            # CRITICAL: Update last_warmup_date IMMEDIATELY to prevent race condition
-            # This ensures that even if uvicorn restarts, this account won't be picked up again
-            update_account(session_id, last_warmup_date=start_time.isoformat())
-            logger.info(f"📅 Set last_warmup_date to {start_time.isoformat()} (at START to prevent race condition)")
-            
             logger.info(f"Session ID: {session_id}")
             logger.info(f"Warmup Stage: {warmup_stage}")
             logger.info(f"Phone: {account.get('phone_number', 'unknown')}")
@@ -371,28 +365,40 @@ class WarmupScheduler:
                 logger.info("=" * 100)
                 return
 
-            # 1.6. Pre-warmup check: verify account status via Admin API (cached 30 min)
+            # 1.6. Pre-warmup check and durable work-admission decision.
             passive_only = False
+            order_active = None
             try:
                 api_problem = await verify_account_status_via_api(session_id)
-                if api_problem:
-                    if api_problem.get("passive_only"):
-                        # status=1: account is sending broadcasts — allow passive warmup only
-                        passive_only = True
-                        logger.info(
-                            f"👁️ PASSIVE WARMUP for session {session_id}: {api_problem['reason']}"
-                        )
-                        logger.info(f"   Will do read/view/idle only — no messages or joins")
-                    else:
-                        # Hard problem (deleted/frozen) — skip entirely
-                        logger.warning(
-                            f"⚠️ SKIPPING warmup for session {session_id}: {api_problem['reason']}"
-                        )
-                        logger.warning(f"   Admin API status check failed — local DB updated")
-                        logger.info("=" * 100)
-                        return
+                order_active = api_problem is not None and bool(api_problem.get("passive_only"))
+                if api_problem and not order_active:
+                    logger.warning(
+                        f"⚠️ SKIPPING warmup for session {session_id}: {api_problem['reason']}"
+                    )
+                    logger.warning(f"   Admin API status check failed — local DB updated")
+                    logger.info("=" * 100)
+                    return
             except Exception as e:
                 logger.warning(f"Pre-warmup API check error for {session_id} (continuing): {e}")
+
+            if order_active is not None:
+                decision = reconcile_order_activity(
+                    account_id,
+                    order_active=order_active,
+                    coexistence_policy=settings.warmup_order_coexistence,
+                    passive_shared_enabled=settings.warmup_passive_shared_enabled,
+                )
+                if not decision.allowed:
+                    logger.warning(f"⛔ Warmup blocked for session {session_id}: {decision.reason}")
+                    return
+                passive_only = decision.passive_only
+                if passive_only:
+                    logger.info(f"👁️ PASSIVE WARMUP for session {session_id}: {decision.reason}")
+                    logger.info("   Will do read/view/idle only — no messages or joins")
+
+            # Record activity only after work admission, never for a rejected run.
+            update_account(session_id, last_warmup_date=start_time.isoformat())
+            logger.info(f"📅 Set last_warmup_date to {start_time.isoformat()} after work admission")
 
             # Задержка для новых сессий теперь проверяется в _should_warmup_now(),
             # поэтому здесь она не нужна - такие сессии не попадут в warmup_account

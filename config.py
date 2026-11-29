@@ -21,8 +21,18 @@ class Settings(BaseSettings):
     
     # Scheduler settings
     scheduler_check_interval: int = 1800  # 30 минут
-    scheduler_enabled: bool = True
-    
+    scheduler_enabled: bool = False
+
+    # Warmup rollout gates. Social/dialogue activity is opt-in and fails closed.
+    warmup_private_conversations_enabled: bool = False
+    warmup_group_chats_enabled: bool = False
+    warmup_real_chat_participation_enabled: bool = False
+    warmup_passive_shared_enabled: bool = False
+    warmup_readiness_enforce: bool = False
+    warmup_order_coexistence: str = "exclusive"
+    warmup_planner_model: str = "deepseek-chat"
+    warmup_writer_model: str = "deepseek-chat"
+
     # Admin API sync settings
     admin_sync_enabled: bool = True  # Enable automatic sync from Admin API
     admin_sync_interval_hours: float = 0.5  # Sync every 30 minutes
