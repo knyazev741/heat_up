@@ -11,6 +11,7 @@ import re
 from typing import Dict, Any, Optional, List
 from openai import OpenAI
 from config import settings
+from model_assignments import resolve_model
 
 logger = logging.getLogger(__name__)
 
@@ -213,6 +214,8 @@ class ConversationAgent:
         Returns:
             Starter message text or None
         """
+        self.model = resolve_model(my_persona.get("account_id"), "WRITER")
+
         # Find common interests if no context provided
         if not common_context:
             my_interests = set(my_persona.get("interests", []))
@@ -281,6 +284,8 @@ class ConversationAgent:
         Returns:
             Response message text or None
         """
+        self.model = resolve_model(my_persona.get("account_id"), "WRITER")
+
         # Format conversation history
         history_text = self._format_conversation_history(
             conversation_history,
@@ -346,6 +351,8 @@ class ConversationAgent:
         Returns:
             Closing message text or None
         """
+        self.model = resolve_model(my_persona.get("account_id"), "WRITER")
+
         recent_text = ""
         if recent_messages:
             recent_text = self._format_conversation_history(
@@ -405,6 +412,8 @@ class ConversationAgent:
         Returns:
             Message text or None
         """
+        self.model = resolve_model(my_persona.get("account_id"), "WRITER")
+
         # Format members info
         members_info = self._format_group_members(group_members)
 

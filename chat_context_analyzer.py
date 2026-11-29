@@ -16,6 +16,7 @@ from typing import Dict, Any, List, Optional
 from datetime import datetime
 from openai import OpenAI
 from config import settings
+from model_assignments import resolve_model
 
 logger = logging.getLogger(__name__)
 
@@ -68,6 +69,8 @@ class ChatContextAnalyzer:
                 "reason": "No messages to analyze",
                 "confidence": 0.0
             }
+
+        self.model = resolve_model(persona.get("account_id"), "WRITER")
 
         # Format messages for LLM
         formatted_messages = self._format_messages(messages)
