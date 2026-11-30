@@ -24,6 +24,8 @@ DATABASE_PATH = "data/sessions.db"
 def get_db_connection():
     """Context manager for database connections"""
     conn = sqlite3.connect(DATABASE_PATH)
+    # Other service processes may hold short write locks during schema migration.
+    conn.execute("PRAGMA busy_timeout=30000")
     conn.row_factory = sqlite3.Row  # Enable column access by name
     try:
         yield conn
