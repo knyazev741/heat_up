@@ -41,6 +41,12 @@ def test_behavior_profile_is_secret_persistent_and_account_independent(
     ) == database.get_daily_activity_count(101, 2, 5)
 
 
+def test_database_connection_uses_busy_timeout(tmp_path, monkeypatch) -> None:
+    monkeypatch.setattr(database, "DATABASE_PATH", str(tmp_path / "sessions.db"))
+    with database.get_db_connection() as conn:
+        assert conn.execute("PRAGMA busy_timeout").fetchone()[0] == 30000
+
+
 def test_scheduler_and_writer_models_have_independent_configuration() -> None:
     assert settings.warmup_planner_model
     assert settings.warmup_writer_model
