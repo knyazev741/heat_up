@@ -114,3 +114,31 @@ def test_executor_replays_after_crash_without_duplicate_rpc(
 
     assert summary["successful_actions"] == 1
     assert executor._execute_single_action.call_count == 1
+
+
+def test_resumed_plan_cannot_execute_forbidden_actions(tmp_path, monkeypatch) -> None:
+    _init_db(tmp_path, monkeypatch)
+    account_id = 406
+    stored_actions = [
+        {"action": "join_channel", "channel_username": "@forbidden"},
+        {"action": "read_messages", "channel_username": "@offline"},
+    ]
+    begin_episode(account_id, stored_actions)
+
+    executor = executor_module.ActionExecutor(object())
+    executor._execute_single_action = AsyncMock(return_value={"status": "read"})
+    summary = asyncio.run(
+        executor.execute_action_plan(
+            "offline-session",
+            [{"action": "read_messages", "channel_username": "@offline"}],
+            account_id=account_id,
+            passive_only=True,
+        )
+    )
+
+    assert summary["successful_actions"] == 2
+    executor._execute_single_action.assert_called_once()
+    assert (
+        executor._execute_single_action.call_args.args[1]["action"] == "read_messages"
+    )
+    assert summary["results"][0]["result"]["status"] == "skipped_passive"

@@ -234,7 +234,11 @@ async def warmup_session(
         # Get account and persona data
         from database import get_account, get_persona, should_skip_warmup
         account_data = get_account(session_id)
-        
+        if warmup_scheduler._pilot_account_ids() and (
+            not account_data or not warmup_scheduler._is_pilot_account(account_data["id"])
+        ):
+            raise HTTPException(status_code=403, detail="Account is not in warmup pilot allowlist")
+
         # Проверить, нужно ли пропустить эту сессию
         if account_data:
             should_skip, skip_reason = should_skip_warmup(account_data)
@@ -257,7 +261,12 @@ async def warmup_session(
             logger.info(f"⚠️ No account data found for session {session_id}")
         
         # Generate action plan with persona
-        action_plan = await llm_agent.generate_action_plan(session_id, account_data, persona_data)
+        action_plan = await llm_agent.generate_action_plan(
+            session_id,
+            account_data,
+            persona_data,
+            passive_only=bool(warmup_scheduler._pilot_account_ids())
+        )
         
         logger.info(f"Generated {len(action_plan)} actions for session {session_id}")
         
@@ -283,7 +292,12 @@ async def warmup_session(
                 # Запускаем выполнение в фоне с задержкой
                 async def delayed_execution():
                     await wait_for_warmup_delay(account_data)
-                    await executor.execute_action_plan(session_id, action_plan)
+                    await executor.execute_action_plan(
+                session_id,
+                action_plan,
+                account_id=account_data.get("id") if account_data else None,
+                passive_only=bool(warmup_scheduler._pilot_account_ids())
+            )
                 
                 asyncio.create_task(delayed_execution())
                 
@@ -309,6 +323,8 @@ async def warmup_session(
             action_plan=action_plan
         )
         
+    except HTTPException:
+        raise
     except Exception as e:
         logger.error(f"Error during warmup: {str(e)}", exc_info=True)
         raise HTTPException(status_code=500, detail=f"Warmup failed: {str(e)}")
@@ -350,7 +366,11 @@ async def warmup_session_sync(
         # Get account and persona data
         from database import get_account, get_persona, should_skip_warmup
         account_data = get_account(session_id)
-        
+        if warmup_scheduler._pilot_account_ids() and (
+            not account_data or not warmup_scheduler._is_pilot_account(account_data["id"])
+        ):
+            raise HTTPException(status_code=403, detail="Account is not in warmup pilot allowlist")
+
         # Проверить, нужно ли пропустить эту сессию
         if account_data:
             should_skip, skip_reason = should_skip_warmup(account_data)
@@ -382,7 +402,12 @@ async def warmup_session_sync(
             logger.info(f"⚠️ No account data found for session {session_id}")
         
         # Generate action plan with persona
-        action_plan = await llm_agent.generate_action_plan(session_id, account_data, persona_data)
+        action_plan = await llm_agent.generate_action_plan(
+            session_id,
+            account_data,
+            persona_data,
+            passive_only=bool(warmup_scheduler._pilot_account_ids())
+        )
         
         logger.info(f"Generated {len(action_plan)} actions for session {session_id}")
         
@@ -397,7 +422,12 @@ async def warmup_session_sync(
             executor = ActionExecutor(telegram_client)
         
         # Execute actions synchronously
-        execution_summary = await executor.execute_action_plan(session_id, action_plan)
+        execution_summary = await executor.execute_action_plan(
+                session_id,
+                action_plan,
+                account_id=account_data.get("id") if account_data else None,
+                passive_only=bool(warmup_scheduler._pilot_account_ids())
+            )
         
         return WarmupResponse(
             session_id=session_id,
@@ -407,6 +437,8 @@ async def warmup_session_sync(
             execution_summary=execution_summary
         )
         
+    except HTTPException:
+        raise
     except Exception as e:
         logger.error(f"Error during sync warmup: {str(e)}", exc_info=True)
         raise HTTPException(status_code=500, detail=f"Warmup failed: {str(e)}")
@@ -452,7 +484,12 @@ async def execute_warmup_background(
         if account_data:
             await wait_for_warmup_delay(account_data)
         
-        execution_summary = await executor.execute_action_plan(session_id, action_plan)
+        execution_summary = await executor.execute_action_plan(
+                session_id,
+                action_plan,
+                account_id=account_data.get("id") if account_data else None,
+                passive_only=bool(warmup_scheduler._pilot_account_ids())
+            )
         logger.info(
             f"Background execution completed for session {session_id}: "
             f"{execution_summary['successful_actions']}/{execution_summary['total_actions']} successful"
@@ -978,7 +1015,9 @@ async def warmup_account_now_endpoint(account_id: int, request: WarmupNowRequest
         account = get_account_by_id(account_id)
         if not account:
             raise HTTPException(status_code=404, detail="Account not found")
-        
+        if not warmup_scheduler._is_pilot_account(account_id):
+            raise HTTPException(status_code=403, detail="Account is not in warmup pilot allowlist")
+
         logger.info(f"Manual warmup triggered for account {account_id}")
         
         # Run warmup in background
