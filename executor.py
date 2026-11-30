@@ -28,6 +28,8 @@ CRITICAL_SESSION_ERRORS = [
     "AUTH_KEY_PERM_EMPTY",        # Permanent auth key is empty
 ]
 
+PILOT_ALLOWED_ACTIONS = {"read_messages", "view_profile", "idle"}
+
 
 def _is_critical_session_error(error_text: str) -> str | None:
     """
@@ -74,6 +76,8 @@ class ActionExecutor:
         Returns:
             Execution summary with results
         """
+        self._passive_only = passive_only
+
         # Load behavioral profile for this account
         if account_id:
             self._current_profile = get_behavioral_profile(account_id)
@@ -82,9 +86,8 @@ class ActionExecutor:
 
         # Safety net: filter out aggressive actions in passive mode
         if passive_only:
-            PASSIVE_ACTIONS = {"read_messages", "view_profile", "idle"}
             original_count = len(actions)
-            actions = [a for a in actions if a.get("action") in PASSIVE_ACTIONS]
+            actions = [a for a in actions if a.get("action") in PILOT_ALLOWED_ACTIONS]
             if len(actions) < original_count:
                 logger.warning(
                     f"👁️ Passive mode: filtered {original_count - len(actions)} aggressive actions, "
@@ -103,7 +106,17 @@ class ActionExecutor:
         
         for idx, action in enumerate(actions, 1):
             action_type = action.get("action")
-            
+            if passive_only and action_type not in PILOT_ALLOWED_ACTIONS:
+                # A resumed plan may predate passive mode; never execute it.
+                logger.warning(f"Skipping forbidden passive-pilot action: {action_type}")
+                results.append({
+                    "step": idx,
+                    "action": action,
+                    "result": {"status": "skipped_passive", "action": action_type},
+                    "success": True,
+                })
+                continue
+
             logger.info("=" * 100)
             logger.info(f"🎬 EXECUTING ACTION #{idx}/{len(actions)}: {action_type.upper()}")
             logger.info("=" * 100)
@@ -600,7 +613,11 @@ class ActionExecutor:
         # По документации Telegram, реклама отображается ПОСЛЕ того как пользователь
         # прокрутил все сообщения в канале и дошёл до конца.
         # Поэтому запрашиваем рекламу ПОСЛЕ чтения сообщений, а не до.
-        should_fetch_ads = not is_premium and chat_type not in {"group", "supergroup", "private"}
+        should_fetch_ads = (
+            not self._passive_only
+            and not is_premium
+            and chat_type not in {"group", "supergroup", "private"}
+        )
 
         unread_count = None
         read_inbox_max_id = 0
@@ -764,7 +781,7 @@ class ActionExecutor:
                         
                         # Шанс поставить реакцию (только если не пролистали быстро)
                         # ВАЖНО: Используем ТОЛЬКО реакции которые уже есть на этом сообщении
-                        if not is_skipped and msg_id and random.random() < react_probability:
+                        if not self._passive_only and not is_skipped and msg_id and random.random() < react_probability:
                             try:
                                 # Получаем список реакций из самого сообщения
                                 msg_reactions = msg.get("reactions", {})
@@ -801,7 +818,7 @@ class ActionExecutor:
                         # Шанс сохранить в избранное
                         # 5% для длинных (>200 символов), 3% для коротких
                         save_chance = save_probability if text_length > 200 else save_probability_short
-                        if not is_skipped and msg_id and text_length > 0 and random.random() < save_chance:
+                        if not self._passive_only and not is_skipped and msg_id and text_length > 0 and random.random() < save_chance:
                             try:
                                 # Пересылаем в Saved Messages (chat_id = "me")
                                 forward_result = await self.telegram_client.invoke_raw(
@@ -869,7 +886,7 @@ class ActionExecutor:
                         # === ENGAGEMENT для уже прочитанных сообщений ===
                         
                         # Шанс поставить реакцию
-                        if msg_id and random.random() < react_probability:
+                        if not self._passive_only and msg_id and random.random() < react_probability:
                             try:
                                 msg_reactions = msg.get("reactions", {})
                                 available_reactions = []
@@ -901,7 +918,7 @@ class ActionExecutor:
                         
                         # Шанс сохранить в избранное
                         save_chance = save_probability if text_length > 200 else save_probability_short
-                        if msg_id and text_length > 0 and random.random() < save_chance:
+                        if not self._passive_only and msg_id and text_length > 0 and random.random() < save_chance:
                             try:
                                 forward_result = await self.telegram_client.invoke_raw(
                                     session_id,

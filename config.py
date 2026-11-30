@@ -32,6 +32,8 @@ class Settings(BaseSettings):
     warmup_order_coexistence: str = "exclusive"
     warmup_planner_model: str = "deepseek-chat"
     warmup_writer_model: str = "deepseek-chat"
+    # Optional comma/space-separated allowlist for a read-only real-account pilot.
+    warmup_pilot_account_ids: str = ""
 
     # Admin API sync settings
     admin_sync_enabled: bool = True  # Enable automatic sync from Admin API

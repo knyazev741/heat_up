@@ -72,7 +72,24 @@ class WarmupScheduler:
         self.enable_private_conversations = settings.warmup_private_conversations_enabled
         self.enable_group_chats = settings.warmup_group_chats_enabled
         self.enable_real_chat_participation = settings.warmup_real_chat_participation_enabled
-    
+
+    def _pilot_account_ids(self) -> set[int]:
+        """Return the optional explicit account allowlist for the passive pilot."""
+        return {
+            int(value)
+            for value in settings.warmup_pilot_account_ids.replace(",", " ").split()
+            if value.strip()
+        }
+
+    def _is_pilot_account(self, account_id: int) -> bool:
+        """An allowlist is opt-in; when present, all other accounts are blocked."""
+        pilot_ids = self._pilot_account_ids()
+        return not pilot_ids or account_id in pilot_ids
+
+    def _social_processing_allowed(self) -> bool:
+        """No independent social processors may run during the read-only pilot."""
+        return not self._pilot_account_ids()
+
     async def start(self):
         """Запустить scheduler"""
         if self.is_running:
@@ -218,21 +235,21 @@ class WarmupScheduler:
                         continue
                 
                 # ========== PHASE 1.2: Private Conversations ==========
-                if self.enable_private_conversations:
+                if self.enable_private_conversations and self._social_processing_allowed():
                     try:
                         await self._process_conversations()
                     except Exception as e:
                         logger.error(f"Error processing conversations: {e}")
 
                 # ========== PHASE 1.3: Group Chats ==========
-                if self.enable_group_chats:
+                if self.enable_group_chats and self._social_processing_allowed():
                     try:
                         await self._process_groups()
                     except Exception as e:
                         logger.error(f"Error processing groups: {e}")
 
                 # ========== PHASE 2: Real Public Chat Participation ==========
-                if self.enable_real_chat_participation:
+                if self.enable_real_chat_participation and self._social_processing_allowed():
                     try:
                         await self._process_real_chat_participation()
                     except Exception as e:
@@ -262,6 +279,9 @@ class WarmupScheduler:
             True если нужно прогревать
         """
         
+        if not self._is_pilot_account(account["id"]):
+            return False
+
         # Проверяем задержку для новых сессий - если нужно ждать, пропускаем
         from database import check_warmup_delay
         should_wait, delay_until = check_warmup_delay(account)
@@ -327,6 +347,10 @@ class WarmupScheduler:
         Args:
             account_id: ID аккаунта в базе данных
         """
+        if not self._is_pilot_account(account_id):
+            logger.info(f"Skipping account {account_id}: not in warmup pilot allowlist")
+            return
+
         if is_warmup_actions_paused():
             logger.warning(f"⏸️ Warmup action blocked by safety switch for account {account_id}")
             return
@@ -366,7 +390,7 @@ class WarmupScheduler:
                 return
 
             # 1.6. Pre-warmup check and durable work-admission decision.
-            passive_only = False
+            passive_only = bool(self._pilot_account_ids())
             order_active = None
             try:
                 api_problem = await verify_account_status_via_api(session_id)
@@ -391,7 +415,7 @@ class WarmupScheduler:
                 if not decision.allowed:
                     logger.warning(f"⛔ Warmup blocked for session {session_id}: {decision.reason}")
                     return
-                passive_only = decision.passive_only
+                passive_only = passive_only or decision.passive_only
                 if passive_only:
                     logger.info(f"👁️ PASSIVE WARMUP for session {session_id}: {decision.reason}")
                     logger.info("   Will do read/view/idle only — no messages or joins")

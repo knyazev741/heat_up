@@ -9,6 +9,7 @@ import pytest
 
 import database
 import scheduler as scheduler_module
+from config import settings
 from work import (
     WorkConflictError,
     attach_work,
@@ -109,3 +110,34 @@ def test_scheduler_rejects_exclusive_work_before_side_effects(
     update_account.assert_not_called()
     scheduler.action_planner.generate_action_plan.assert_not_called()
     assert get_active_work(account_id)["coexistence_policy"] == "EXCLUSIVE"
+
+
+def test_healthy_pilot_account_stays_in_passive_mode(tmp_path, monkeypatch) -> None:
+    _init_db(tmp_path, monkeypatch)
+    with database.get_db_connection() as conn:
+        account_id = conn.execute(
+            "INSERT INTO accounts (session_id, phone_number, warmup_stage) VALUES (?, ?, 1)",
+            ("healthy-pilot", "test"),
+        ).lastrowid
+        conn.execute(
+            "INSERT INTO personas (account_id, generated_name) VALUES (?, ?)",
+            (account_id, "Test"),
+        )
+
+    monkeypatch.setattr(settings, "warmup_pilot_account_ids", str(account_id))
+    monkeypatch.setattr(
+        scheduler_module,
+        "verify_account_status_via_api",
+        AsyncMock(return_value=None),
+    )
+    scheduler = scheduler_module.WarmupScheduler()
+    scheduler.action_planner.generate_action_plan = AsyncMock(return_value=[])
+    scheduler.executor.execute_action_plan = AsyncMock(
+        return_value={"successful_actions": 0, "failed_actions": 0}
+    )
+
+    asyncio.run(scheduler.warmup_account(account_id))
+
+    assert (
+        scheduler.executor.execute_action_plan.call_args.kwargs["passive_only"] is True
+    )
