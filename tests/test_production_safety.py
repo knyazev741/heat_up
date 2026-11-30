@@ -49,6 +49,18 @@ def test_behavior_profile_is_secret_persistent_and_account_independent(
     ) == database.get_daily_activity_count(101, 2, 5)
 
 
+def test_new_account_enrollment_is_not_helper_or_banned(tmp_path, monkeypatch) -> None:
+    monkeypatch.setattr(database, "DATABASE_PATH", str(tmp_path / "sessions.db"))
+    database.init_database()
+    account_id = database.add_account("new-session", "test-phone", country="test")
+    account = database.get_account_by_id(account_id)
+    assert account["account_type"] == "warmup"
+    assert account["is_active"] == 1
+    assert account["is_banned"] == 0
+    assert account["is_frozen"] == 0
+    assert account["is_deleted"] == 0
+
+
 def test_database_connection_uses_busy_timeout(tmp_path, monkeypatch) -> None:
     monkeypatch.setattr(database, "DATABASE_PATH", str(tmp_path / "sessions.db"))
     with database.get_db_connection() as conn:
