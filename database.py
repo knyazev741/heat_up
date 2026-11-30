@@ -868,9 +868,10 @@ def add_account(
                 """
                 INSERT INTO accounts (
                     session_id, phone_number, country, min_daily_activity, max_daily_activity,
-                    provider, proxy_id, first_warmup_date, warmup_start_delay_until
+                    provider, proxy_id, first_warmup_date, warmup_start_delay_until,
+                    account_type, is_active, is_frozen, is_banned, is_deleted
                 )
-                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
                 """,
                 (
                     session_id,
@@ -881,7 +882,12 @@ def add_account(
                     kwargs.get("provider"),
                     kwargs.get("proxy_id"),
                     datetime.utcnow(),
-                    delay_until.isoformat()
+                    delay_until.isoformat(),
+                    kwargs.get("account_type", "warmup"),
+                    kwargs.get("is_active", True),
+                    kwargs.get("is_frozen", False),
+                    kwargs.get("is_banned", False),
+                    kwargs.get("is_deleted", False),
                 )
             )
             conn.commit()
