@@ -50,7 +50,8 @@ def init_warmup_schema() -> None:
         if schema_ready:
             discovered_count = conn.execute("SELECT COUNT(*) FROM discovered_chats").fetchone()[0]
             target_count = conn.execute("SELECT COUNT(*) FROM warmup_targets").fetchone()[0]
-            if target_count >= discovered_count:
+            eligible_count = conn.execute("SELECT COUNT(*) FROM warmup_targets WHERE status = 'ELIGIBLE'").fetchone()[0]
+            if target_count >= discovered_count and eligible_count == target_count:
                 return
         conn.execute(
             "CREATE TABLE IF NOT EXISTS warmup_schema_meta (version INTEGER NOT NULL, updated_at TEXT NOT NULL)"
@@ -247,7 +248,7 @@ def init_warmup_schema() -> None:
         # Preserve existing memberships discovered by the legacy HitUp path.
         conn.execute(
             """
-            INSERT OR IGNORE INTO warmup_targets
+            INSERT INTO warmup_targets
             (account_id, peer_id, peer_type, username, status, language, topics,
              discussion_allowed, membership, created_at, updated_at)
             SELECT account_id, id, chat_type, chat_username,
@@ -256,7 +257,13 @@ def init_warmup_schema() -> None:
                    CASE WHEN is_joined = 1 AND chat_type = 'channel' THEN 1 ELSE 0 END,
                    CASE WHEN is_joined = 1 THEN 'joined' ELSE 'not_joined' END,
                    discovered_at, datetime('now')
-            FROM discovered_chats
+            FROM discovered_chats WHERE 1
+            ON CONFLICT(account_id, peer_type, peer_id) DO UPDATE SET
+                username = excluded.username,
+                status = excluded.status,
+                discussion_allowed = excluded.discussion_allowed,
+                membership = excluded.membership,
+                updated_at = excluded.updated_at
             """
         )
         conn.execute("INSERT OR IGNORE INTO warmup_schema_meta (version, updated_at) VALUES (1, datetime('now'))")
