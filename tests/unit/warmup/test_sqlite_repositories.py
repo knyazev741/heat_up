@@ -41,6 +41,7 @@ from ks_core.schema.warmup import (
 )
 from ks_core.warmup.models import WarmupModelSettings, model_assignment_from_env
 from warmup_sqlite import (
+    init_warmup_schema,
     WarmupBehaviorProfileRepository,
     WarmupConversationRepository,
     WarmupHandoffRepository,
@@ -254,16 +255,18 @@ async def test_discovered_chats_are_backfilled_as_targets(tmp_path, monkeypatch)
     monkeypatch.setattr(database, "DATABASE_PATH", str(tmp_path / "sessions.db"))
     database.init_database()
     with database.get_db_connection() as conn:
-        conn.execute(
+        peer_id = conn.execute(
             """
             INSERT INTO discovered_chats
             (account_id, chat_username, chat_type, is_joined, is_active, discovered_at)
             VALUES (42, '@legacy', 'channel', 1, 1, ?)
             """,
             (datetime.now(UTC).isoformat(),),
-        )
-    database.init_database()
-    target = await WarmupTargetRepository().get_by_peer(account_id=42, peer_type="channel", peer_id=1)
+        ).lastrowid
+    init_warmup_schema()
+    targets = await WarmupTargetRepository().list_eligible(account_id=42)
+    assert len(targets) == 1
+    target = targets[0]
     assert target.status == "ELIGIBLE"
     assert target.username == "@legacy"
     assert target.membership == "joined"
