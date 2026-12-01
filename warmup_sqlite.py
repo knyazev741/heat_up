@@ -44,6 +44,14 @@ from ks_core.schema.warmup import (
 def init_warmup_schema() -> None:
     """Create additive domain tables; no production data is removed."""
     with get_db_connection() as conn:
+        schema_ready = conn.execute(
+            "SELECT name FROM sqlite_master WHERE type = 'table' AND name = 'warmup_schema_meta'"
+        ).fetchone()
+        if schema_ready:
+            discovered_count = conn.execute("SELECT COUNT(*) FROM discovered_chats").fetchone()[0]
+            target_count = conn.execute("SELECT COUNT(*) FROM warmup_targets").fetchone()[0]
+            if target_count >= discovered_count:
+                return
         conn.execute(
             "CREATE TABLE IF NOT EXISTS warmup_schema_meta (version INTEGER NOT NULL, updated_at TEXT NOT NULL)"
         )
