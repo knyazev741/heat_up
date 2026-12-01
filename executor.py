@@ -1558,6 +1558,10 @@ class ActionExecutor:
                 "sender_name": sender_name,
                 "sender_id": sender_id,
                 "date": msg.get("date"),
+                "reply_to_msg_id": msg.get("reply_to_msg_id") or msg.get("reply_to", {}).get("reply_to_msg_id"),
+                "thread_root_id": msg.get("reply_to", {}).get("reply_to_top_id"),
+                "mentioned": bool(msg.get("mentioned") or msg.get("is_mention")),
+                "correct_own_answer": bool(msg.get("correct_own_answer")),
             })
 
         return messages

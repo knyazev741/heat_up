@@ -248,7 +248,21 @@ async def warmup_session(
                     status_code=400,
                     detail=f"Cannot warmup session: {skip_reason}. This session is excluded to save LLM tokens."
                 )
-        
+
+        if settings.warmup_full_logic_enabled:
+            if not account_data:
+                raise HTTPException(status_code=404, detail="Account not found")
+            background_tasks.add_task(
+                warmup_scheduler.full_runtime.warmup_account,
+                account_data["id"],
+            )
+            return WarmupResponse(
+                session_id=session_id,
+                status="started",
+                message="Full warmup cycle scheduled",
+                action_plan=[],
+            )
+
         persona_data = None
         
         if account_data and account_data.get('id'):
@@ -389,7 +403,19 @@ async def warmup_session_sync(
                     status_code=400,
                     detail=f"Warmup is delayed for this new session. Actions will start after {delay_until.isoformat()} ({wait_hours:.2f} hours). Use async endpoint /warmup/{session_id} to schedule execution."
                 )
-        
+
+        if settings.warmup_full_logic_enabled:
+            if not account_data:
+                raise HTTPException(status_code=404, detail="Account not found")
+            await warmup_scheduler.full_runtime.warmup_account(account_data["id"])
+            return WarmupResponse(
+                session_id=session_id,
+                status="completed",
+                message="Full warmup cycle completed",
+                action_plan=[],
+                execution_summary={"mode": "full_logic"},
+            )
+
         persona_data = None
         
         if account_data and account_data.get('id'):
@@ -1411,6 +1437,37 @@ async def refresh_all_low_channel_accounts_endpoint(token_info: dict = Depends(v
     except Exception as e:
         logger.error(f"Error refreshing all accounts: {e}", exc_info=True)
         raise HTTPException(status_code=500, detail=str(e))
+
+
+@app.post("/warmup/work/attach")
+async def attach_warmup_work(
+    request: dict,
+    token_info: dict = Depends(verify_api_token),
+):
+    """Reserve work before its first action using the durable Handoff path."""
+    from ks_core.schema.warmup import WorkMode
+
+    if not settings.warmup_full_logic_enabled:
+        raise HTTPException(status_code=503, detail="Full warmup logic is disabled")
+    account_id = int(request["account_id"])
+    work_id = int(request["work_id"])
+    mode = WorkMode(request.get("work_mode", settings.warmup_order_coexistence))
+    if mode == WorkMode.PASSIVE_SHARED and not settings.warmup_passive_shared_enabled:
+        raise HTTPException(status_code=409, detail="PASSIVE_SHARED is disabled")
+    program = await warmup_scheduler.full_runtime.attach_work(
+        account_id=account_id,
+        work_id=work_id,
+        work_mode=mode,
+    )
+    return {"account_id": account_id, "work_id": work_id, "state": program.state.value}
+
+
+@app.get("/warmup/cohort/report")
+async def get_warmup_cohort_report(token_info: dict = Depends(verify_api_token)):
+    """Aggregate experiment/cohort metrics without account-level labels."""
+    from cohort_analysis import WarmupCohortAnalyzer
+
+    return await WarmupCohortAnalyzer().report()
 
 
 if __name__ == "__main__":

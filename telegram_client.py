@@ -39,7 +39,7 @@ class TelegramAPIClient:
             headers["Authorization"] = f"Bearer {self.api_key}"
         return headers
     
-    async def join_chat(self, session_id: str, chat_id: str) -> Dict[str, Any]:
+    async def join_chat(self, session_id: str, chat_id: str, request_id: str | None = None) -> Dict[str, Any]:
         """
         Join a channel or chat
         
@@ -59,21 +59,30 @@ class TelegramAPIClient:
         }
         
         logger.info(f"Joining chat {chat_id} for session {session_id}")
-        
+
         try:
+            headers = self._get_headers()
+            if request_id:
+                headers["X-Request-ID"] = request_id
             response = await self.client.post(
                 url,
                 json=payload,
-                headers=self._get_headers()
+                headers=headers
             )
             response.raise_for_status()
             return response.json()
+        except httpx.TimeoutException as e:
+            logger.error(f"Timeout joining chat {chat_id}: {str(e)}")
+            return {"error": str(e), "error_type": "TIMEOUT"}
+        except (httpx.NetworkError, httpx.ConnectError) as e:
+            logger.error(f"Network error joining chat {chat_id}: {str(e)}")
+            return {"error": str(e), "error_type": "NETWORK"}
         except httpx.HTTPStatusError as e:
             logger.error(f"Failed to join chat {chat_id}: {e.response.text}")
-            return {"error": str(e), "status_code": e.response.status_code}
+            return {"error": str(e), "status_code": e.response.status_code, "error_type": "HTTP_ERROR"}
         except Exception as e:
             logger.error(f"Error joining chat {chat_id}: {str(e)}")
-            return {"error": str(e)}
+            return {"error": str(e), "error_type": "UNKNOWN_ERROR"}
     
     async def send_message(
         self, 
@@ -126,7 +135,8 @@ class TelegramAPIClient:
         session_id: str, 
         query: str,
         retries: int = 10,
-        timeout: int = 15
+        timeout: int = 15,
+        request_id: str | None = None,
     ) -> Dict[str, Any]:
         """
         Invoke raw Telegram RPC method
@@ -152,21 +162,30 @@ class TelegramAPIClient:
         
         logger.info(f"Invoking raw query for session {session_id}")
         logger.debug(f"Query: {query[:200]}..." if len(query) > 200 else f"Query: {query}")
-        
+
         try:
+            headers = self._get_headers()
+            if request_id:
+                headers["X-Request-ID"] = request_id
             response = await self.client.post(
                 url,
                 json=payload,
-                headers=self._get_headers()
+                headers=headers
             )
             response.raise_for_status()
             return response.json()
+        except httpx.TimeoutException as e:
+            logger.error(f"Timeout invoking raw query: {str(e)}")
+            return {"error": str(e), "error_type": "TIMEOUT"}
+        except (httpx.NetworkError, httpx.ConnectError) as e:
+            logger.error(f"Network error invoking raw query: {str(e)}")
+            return {"error": str(e), "error_type": "NETWORK"}
         except httpx.HTTPStatusError as e:
             logger.error(f"Failed to invoke raw query: {e.response.text}")
-            return {"error": str(e), "status_code": e.response.status_code}
+            return {"error": str(e), "status_code": e.response.status_code, "error_type": "HTTP_ERROR"}
         except Exception as e:
             logger.error(f"Error invoking raw query: {str(e)}")
-            return {"error": str(e)}
+            return {"error": str(e), "error_type": "UNKNOWN_ERROR"}
     
     async def set_idle(self, session_id: str) -> Dict[str, Any]:
         """
@@ -216,7 +235,8 @@ class TelegramAPIClient:
         session_id: str,
         chat_id: str,
         message_id: int,
-        emoji: str = "👍"
+        emoji: str = "👍",
+        request_id: str | None = None,
     ) -> Dict[str, Any]:
         """
         Send a reaction to a message using raw TL method
@@ -251,7 +271,7 @@ class TelegramAPIClient:
         )
         
         try:
-            result = await self.invoke_raw(session_id, query)
+            result = await self.invoke_raw(session_id, query, request_id=request_id)
             if result.get("error"):
                 logger.error(f"Failed to send reaction: {result.get('error')}")
                 return result
@@ -1119,4 +1139,81 @@ class TelegramAPIClient:
 
         logger.info(f"Group message sent, message_id={message_id}")
         return {"success": True, "message_id": message_id, "result": response_result}
+
+    async def send_reply(
+        self,
+        session_id: str,
+        peer_info: Dict[str, Any],
+        text: str,
+        reply_to_msg_id: int | None = None,
+        request_id: str | None = None,
+    ) -> Dict[str, Any]:
+        """Send one context-grounded public reply; no dialogue automation."""
+        input_peer = peer_info.get("input_peer")
+        if input_peer is None:
+            return {"error": "Missing input peer"}
+        query = (
+            "pylogram.raw.functions.messages.SendMessage("
+            f"peer={input_peer!r}, message={text!r}, reply_to_msg_id={reply_to_msg_id!r})"
+        )
+        result = await self.invoke_raw(session_id, query, request_id=request_id)
+        if result.get("error"):
+            return result
+        payload = result.get("result", result)
+        message_id = None
+        if isinstance(payload, dict):
+            updates = payload.get("updates", [])
+            for update in updates:
+                if update.get("_") == "types.UpdateMessageID":
+                    message_id = update.get("id")
+                    break
+            message_id = message_id or payload.get("id")
+        return {"success": True, "message_id": message_id, "result": payload}
+
+    async def leave_chat(self, session_id: str, peer_info: Dict[str, Any], request_id: str | None = None) -> Dict[str, Any]:
+        """Leave an existing target channel after a policy decision."""
+        input_peer = peer_info.get("input_peer")
+        if input_peer is None:
+            return {"error": "Missing input peer"}
+        query = f"pylogram.raw.functions.channels.LeaveChannel(channel={input_peer!r})"
+        result = await self.invoke_raw(session_id, query, request_id=request_id)
+        return result if result.get("error") else {"success": True, "result": result.get("result", result)}
+
+    async def vote_poll(
+        self,
+        session_id: str,
+        peer_info: Dict[str, Any],
+        message_id: int,
+        option: str,
+        request_id: str | None = None,
+    ) -> Dict[str, Any]:
+        """Vote once in an existing public poll with an explicit option."""
+        input_peer = peer_info.get("input_peer")
+        if input_peer is None:
+            return {"error": "Missing input peer"}
+        query = (
+            "pylogram.raw.functions.messages.SendVote("
+            f"peer={input_peer!r}, msg_id={message_id}, options=[{option.encode()!r}])"
+        )
+        result = await self.invoke_raw(session_id, query, request_id=request_id)
+        return result if result.get("error") else {"success": True, "result": result.get("result", result)}
+
+    async def press_bot_button(
+        self,
+        session_id: str,
+        peer_info: Dict[str, Any],
+        message_id: int,
+        data: str,
+        request_id: str | None = None,
+    ) -> Dict[str, Any]:
+        """Invoke one whitelisted non-dialogue bot button callback."""
+        input_peer = peer_info.get("input_peer")
+        if input_peer is None:
+            return {"error": "Missing input peer"}
+        query = (
+            "pylogram.raw.functions.messages.GetBotCallbackAnswer("
+            f"peer={input_peer!r}, msg_id={message_id}, data={data.encode()!r})"
+        )
+        result = await self.invoke_raw(session_id, query, request_id=request_id)
+        return result if result.get("error") else {"success": True, "result": result.get("result", result)}
 
