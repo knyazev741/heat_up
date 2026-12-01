@@ -23,6 +23,12 @@ DATABASE_PATH = "data/sessions.db"
 @contextmanager
 def get_db_connection():
     """Context manager for database connections"""
+    from ks_api.database.uow.unit_of_work import current_connection
+    shared = current_connection()
+    if shared is not None:
+        yield shared
+        return
+
     conn = sqlite3.connect(DATABASE_PATH)
     # Other service processes may hold short write locks during schema migration.
     conn.execute("PRAGMA busy_timeout=30000")
@@ -629,6 +635,10 @@ def init_database():
     init_model_assignment_tables()
     from action_intents import init_action_tables
     init_action_tables()
+    from warmup_sqlite import init_warmup_schema
+    init_warmup_schema()
+    from work_coordinator_durable import init_coordinator_schema
+    init_coordinator_schema()
 
     logger.info("Database initialized successfully")
 

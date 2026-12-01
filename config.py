@@ -27,9 +27,15 @@ class Settings(BaseSettings):
     warmup_private_conversations_enabled: bool = False
     warmup_group_chats_enabled: bool = False
     warmup_real_chat_participation_enabled: bool = False
+    warmup_full_logic_enabled: bool = False
+    warmup_passive_enabled: bool = False
+    warmup_community_enabled: bool = False
     warmup_passive_shared_enabled: bool = False
     warmup_readiness_enforce: bool = False
+    warmup_legacy_permission: bool = False
+    warmup_enforce_enrollment_at: str | None = None
     warmup_order_coexistence: str = "exclusive"
+    warmup_policy_version: int = 1
     warmup_planner_model: str = "deepseek-chat"
     warmup_writer_model: str = "deepseek-chat"
     # Optional comma/space-separated allowlist for a read-only real-account pilot.

@@ -368,8 +368,9 @@ async def verify_account_status_via_api(session_id: str) -> Optional[Dict[str, A
         session = await client.get_session_by_id(int(session_id))
     except Exception as e:
         logger.warning(f"Pre-warmup API check failed for {session_id}: {e}")
-        # On error, don't block warmup — return None (OK)
-        return None
+        result = {"reason": "admin_api_unavailable", "degraded": True, "status": None}
+        _status_cache[session_id] = (result, now)
+        return result
     finally:
         await client.close()
 
@@ -410,6 +411,7 @@ async def verify_account_status_via_api(session_id: str) -> Optional[Dict[str, A
             "frozen": False,
             "status": status,
             "passive_only": True,
+            "work_id": int(session.get("reserved_for") or session["id"]),
         }
         _status_cache[session_id] = (result, now)
         return result

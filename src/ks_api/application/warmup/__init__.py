@@ -1,0 +1,1 @@
+"""Warmup application use cases."""

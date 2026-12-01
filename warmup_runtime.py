@@ -1,0 +1,955 @@
+"""Full approved warmup runtime on HitUp SQLite and Telegram API.
+
+No method here selects an arbitrary RPC chain. Goals are resolved through the
+scenario registry and admitted through the same domain/use-case contracts.
+"""
+
+from __future__ import annotations
+
+import hashlib
+import json
+import secrets
+import uuid
+from datetime import UTC, datetime, timedelta
+from typing import Any
+
+import httpx
+
+from admin_sync import verify_account_status_via_api
+from config import settings
+from database import get_account_by_id
+from executor import ActionExecutor
+from ks_api.application.warmup.assignments import WarmupWorkAssignmentService
+from ks_api.application.warmup.content import GetApprovedWarmupKnowledgeQuery
+from ks_api.application.warmup.conversations import MarkWarmupOneShotCompleteUseCase
+from ks_api.application.warmup.errors import WarmupUseCaseError
+from ks_api.application.warmup.episodes import (
+    AdmitWarmupActionUseCase,
+    ApplyWarmupActionOutcomeUseCase,
+    ListDueWarmupEpisodesQuery,
+    MarkWarmupActionSubmittedUseCase,
+    PlanWarmupEpisodeUseCase,
+)
+from ks_api.application.warmup.handoff import CompleteWarmupHandoffDrainUseCase
+from ks_api.application.warmup.incidents import WarmupIncidentService
+from ks_api.application.warmup.incoming import ApplyWarmupIncomingMessageUseCase
+from ks_api.application.warmup.noop import MarkWarmupEpisodeNoopUseCase
+from ks_api.application.warmup.observations import RecordWarmupTargetObservationUseCase
+from ks_api.application.warmup.programs import (
+    BeginWarmupHandoffUseCase,
+    CompleteWarmupHandoffUseCase,
+    DetachWarmupWorkUseCase,
+    EnrollWarmupAccountUseCase,
+    EvaluateWarmupReadinessUseCase,
+)
+from ks_api.application.warmup.reconcile import ReconcileWarmupUnknownActionUseCase
+from ks_api.domain.warmup.behavior import BehaviorInstanceGenerator
+from ks_api.domain.warmup.capabilities import WarmupCapabilityPolicy
+from ks_api.domain.warmup.errors import WarmupTransitionError
+from ks_api.domain.warmup.experiments import WarmupExperimentPolicy
+from ks_api.domain.warmup.readiness import WarmupReadinessDomainService
+from ks_api.domain.warmup.shared_posts import SharedPostPolicy, SharedPostState
+from ks_dispatcher.warmup.coordinator import WorkAdmissionError, WorkPermit
+from work_coordinator_durable import DurableAccountWorkCoordinator
+from ks_core.schema.warmup import (
+    ScenarioMode,
+    WarmupActionClass,
+    WarmupActionOrigin,
+    WarmupActionOutcome,
+    WarmupEpisodeState,
+    WarmupHealth,
+    WarmupProgram,
+    WorkMode,
+    WorkType,
+)
+from ks_core.warmup.models import (
+    OpenAIPlanner,
+    OpenAIWriter,
+    WarmupModelSettings,
+    WritingRequest,
+    model_assignment_from_env,
+)
+from ks_core.warmup.scenarios import ScenarioDefinition, ScenarioRegistry
+from telegram_client import TelegramAPIClient
+from writing_policy import validate_writer_text
+from warmup_sqlite import (
+    WarmupActionRepository,
+    WarmupBehaviorPlanRepository,
+    WarmupBehaviorProfileRepository,
+    WarmupConversationRepository,
+    WarmupEpisodeRepository,
+    WarmupExperimentRepository,
+    WarmupHandoffRepository,
+    WarmupModelAssignmentRepository,
+    WarmupOutboxRepository,
+    WarmupProgramRepository,
+    WarmupReadinessDecisionRepository,
+    WarmupSubscriptionRepository,
+    WarmupTargetObservationRepository,
+    WarmupTargetRepository,
+    WarmupWorkAssignmentRepository,
+)
+
+
+class FullWarmupRuntime:
+    """Production runtime for the complete warmup domain."""
+
+    def __init__(
+        self,
+        *,
+        telegram: TelegramAPIClient | None = None,
+        planner: OpenAIPlanner | None = None,
+        writer: OpenAIWriter | None = None,
+    ) -> None:
+        self.telegram = telegram or TelegramAPIClient()
+        self.programs = WarmupProgramRepository()
+        self.domain = WarmupReadinessDomainService()
+        self.outbox = WarmupOutboxRepository()
+        self.episodes = WarmupEpisodeRepository()
+        self.actions = WarmupActionRepository()
+        self.handoffs = WarmupHandoffRepository()
+        self.work_assignments = WarmupWorkAssignmentRepository()
+        self.targets = WarmupTargetRepository()
+        self.conversations = WarmupConversationRepository()
+        self.observations = WarmupTargetObservationRepository()
+        self.model_assignments = WarmupModelAssignmentRepository()
+        self.subscriptions = WarmupSubscriptionRepository()
+        self.behavior_plans = WarmupBehaviorPlanRepository()
+        self.coordinator = DurableAccountWorkCoordinator()
+        self.capabilities = WarmupCapabilityPolicy()
+        self.scenarios = ScenarioRegistry()
+        self.shared_posts = SharedPostPolicy()
+        self.read_executor = ActionExecutor(self.telegram)
+        self.read_executor._passive_only = True
+        self._planner = planner
+        self._writer = writer
+        self._behavior_generator = BehaviorInstanceGenerator(
+            seed_factory=lambda: secrets.randbits(64),
+            id_factory=lambda: uuid.uuid4().hex,
+        )
+        self._experiment = WarmupExperimentPolicy(experiments=WarmupExperimentRepository())
+
+    def _model_settings(self) -> WarmupModelSettings:
+        return WarmupModelSettings(
+            planner_api_key=settings.deepseek_api_key,
+            writer_api_key=settings.deepseek_api_key,
+        )
+
+    def _planner_client(self) -> OpenAIPlanner:
+        if self._planner is None:
+            profile = model_assignment_from_env(self._model_settings()).planner
+            self._planner = OpenAIPlanner(
+                profile=profile,
+                base_url=settings.planner_api_base_url if hasattr(settings, "planner_api_base_url") else "https://api.deepseek.com",
+                api_key=settings.deepseek_api_key,
+            )
+        return self._planner
+
+    def _writer_client(self) -> OpenAIWriter:
+        if self._writer is None:
+            profile = model_assignment_from_env(self._model_settings()).writer
+            self._writer = OpenAIWriter(
+                profile=profile,
+                base_url=settings.writer_api_base_url if hasattr(settings, "writer_api_base_url") else "https://api.deepseek.com",
+                api_key=settings.deepseek_api_key,
+            )
+        return self._writer
+
+    def _enroll(self) -> EnrollWarmupAccountUseCase:
+        return EnrollWarmupAccountUseCase(
+            programs=self.programs,
+            domain=self.domain,
+            outbox=self.outbox,
+            behavior_generator=self._behavior_generator,
+            behavior_profiles=WarmupBehaviorProfileRepository(),
+        )
+
+    async def _ensure_program(self, account_id: int) -> WarmupProgram:
+        legacy = False
+        if settings.warmup_enforce_enrollment_at:
+            cutoff = datetime.fromisoformat(settings.warmup_enforce_enrollment_at)
+            account = get_account_by_id(account_id)
+            created_at = None
+            if account and account.get("created_at"):
+                created_at = datetime.fromisoformat(account["created_at"])
+            legacy = created_at is None or created_at < cutoff
+        return await self._enroll().execute(account_id=account_id, legacy=legacy)
+
+    def _evaluate(self) -> EvaluateWarmupReadinessUseCase:
+        return EvaluateWarmupReadinessUseCase(
+            programs=self.programs,
+            domain=self.domain,
+            outbox=self.outbox,
+            decisions=WarmupReadinessDecisionRepository(),
+        )
+
+    async def _handoff(
+        self,
+        program: WarmupProgram,
+        *,
+        order_active: bool,
+        work_id: int | None,
+        now: datetime,
+    ) -> WarmupProgram:
+        mode = WorkMode(settings.warmup_order_coexistence.lower())
+        if mode == WorkMode.PASSIVE_SHARED and not settings.warmup_passive_shared_enabled:
+            mode = WorkMode.EXCLUSIVE
+
+        if not order_active:
+            had_work = program.work_id is not None
+            if had_work:
+                await self.coordinator.yield_work_pending(
+                    account_id=program.account_id,
+                    request_id=f"order:{program.work_id}",
+                )
+                program = await DetachWarmupWorkUseCase(
+                    programs=self.programs,
+                    domain=self.domain,
+                    outbox=self.outbox,
+                    work_assignments=self.work_assignments,
+                ).execute(account_id=program.account_id, now=now)
+                await self.coordinator.detach(account_id=program.account_id, work_fence=program.work_fence)
+            return program
+
+        if mode == WorkMode.EXCLUSIVE:
+            if program.work_id is None or program.state.value == "attaching":
+                program = await self._attach(program, mode=mode, work_id=work_id, now=now)
+            await self.coordinator.attach(
+                account_id=program.account_id,
+                work_id=program.work_id,
+                work_type=WorkType.ORDER,
+                work_mode=mode,
+                work_fence=program.work_fence,
+            )
+            await self.coordinator.mark_work_pending(
+                account_id=program.account_id,
+                work_fence=program.work_fence,
+                request_id=f"order:{program.work_id}",
+            )
+            return program
+
+        if program.work_id is None:
+            program = await self._attach(program, mode=mode, work_id=work_id, now=now)
+        await self.coordinator.attach(
+            account_id=program.account_id,
+            work_id=program.work_id,
+            work_type=WorkType.ORDER,
+            work_mode=mode,
+            work_fence=program.work_fence,
+        )
+        await self.coordinator.mark_work_pending(
+            account_id=program.account_id,
+            work_fence=program.work_fence,
+            request_id=f"order:{program.work_id}",
+        )
+        return program
+
+    async def _attach(self, program: WarmupProgram, *, mode: WorkMode, work_id: int, now: datetime) -> WarmupProgram:
+        await self._evaluate().execute(account_id=program.account_id, now=now)
+        if program.state.value != "attaching":
+            await BeginWarmupHandoffUseCase(
+                programs=self.programs,
+                domain=self.domain,
+                outbox=self.outbox,
+                handoffs=self.handoffs,
+            ).execute(
+                account_id=program.account_id,
+                work_id=work_id,
+                work_type=WorkType.ORDER,
+                work_mode=mode,
+                now=now,
+            )
+        handoff = await self.handoffs.get_active(program.account_id)
+        if handoff is None:
+            raise WarmupTransitionError("handoff_missing", account_id=program.account_id)
+        await CompleteWarmupHandoffDrainUseCase(
+            programs=self.programs,
+            handoffs=self.handoffs,
+            actions=self.actions,
+            episodes=self.episodes,
+        ).execute(account_id=program.account_id, handoff_uuid=handoff.handoff_uuid)
+        return await CompleteWarmupHandoffUseCase(
+            programs=self.programs,
+            domain=self.domain,
+            outbox=self.outbox,
+            handoffs=self.handoffs,
+            work_assignments=self.work_assignments,
+        ).execute(account_id=program.account_id, handoff_uuid=handoff.handoff_uuid, now=now)
+
+    async def warmup_account(self, account_id: int) -> None:
+        """Run health/work admission and one current planning cycle."""
+        account = get_account_by_id(account_id)
+        if account is None:
+            return
+        program = await self._ensure_program(account_id)
+        api_problem = await verify_account_status_via_api(account["session_id"])
+        if api_problem and api_problem.get("degraded"):
+            program.health = WarmupHealth.DEGRADED
+            program.evidence_fresh = False
+            await self.programs.save(program, expected_state_version=program.state_version)
+            return
+        if api_problem and not api_problem.get("passive_only"):
+            await WarmupIncidentService(
+                programs=self.programs,
+                domain=self.domain,
+                outbox=self.outbox,
+            ).apply(
+                account_id=account_id,
+                kind="deleted" if api_problem.get("deleted") else "frozen",
+            )
+            return
+
+        now = datetime.now(UTC)
+        if program.health != WarmupHealth.HEALTHY or not program.evidence_fresh:
+            program.health = WarmupHealth.HEALTHY
+            program.evidence_fresh = True
+            program = await self.programs.save(program, expected_state_version=program.state_version)
+
+        if not settings.warmup_full_logic_enabled:
+            return
+        order_active = bool(api_problem and api_problem.get("passive_only"))
+        program = await self._handoff(
+            program,
+            order_active=order_active,
+            work_id=(api_problem or {}).get("work_id") if order_active else None,
+            now=now,
+        )
+        if not order_active and not settings.warmup_passive_enabled and not settings.warmup_community_enabled:
+            return
+        if order_active and program.work_mode == WorkMode.EXCLUSIVE:
+            return
+        if order_active and not settings.warmup_passive_shared_enabled:
+            return
+        await self._plan_next(account_id=account_id, now=now)
+        await self.run_due(account_id=account_id, now=now)
+
+    async def _plan_next(self, *, account_id: int, now: datetime) -> None:
+        program = await self.programs.get_or_raise(account_id)
+        if settings.warmup_readiness_enforce:
+            await self._evaluate().execute(account_id=account_id, now=now)
+            program = await self.programs.get_or_raise(account_id)
+            self.domain.assert_eligible(program, now)
+        latest = await self.behavior_plans.latest(program.behavior_id)
+        if latest and latest.not_before > now:
+            return
+        epoch = (latest.plan_epoch + 1) if latest else 1
+        instance = await WarmupBehaviorProfileRepository().get_by_id(program.behavior_id)
+        if instance is None:
+            raise WarmupTransitionError("behavior_profile_missing", account_id=account_id)
+        behavior = self._behavior_generator.replan(instance, plan_epoch=epoch, now=now)
+        await self.behavior_plans.create(behavior)
+        goal = {
+            "review_target": "evaluate_target",
+            "community_question": "contribute_discussion",
+        }.get(behavior.goal, behavior.goal)
+        targets = await self.targets.list_eligible(account_id=account_id)
+        target = self._target_candidate(targets, behavior.behavior_id, epoch)
+        if goal == "rest" or target is None:
+            episode = await PlanWarmupEpisodeUseCase(
+                programs=self.programs,
+                episodes=self.episodes,
+                planner=self._planner_client(),
+                experiment=self._experiment,
+            ).execute(
+                account_id=account_id,
+                goal="rest",
+                planned_start=behavior.not_before,
+                planned_end=behavior.not_before + timedelta(minutes=5),
+                expected_work_fence=program.work_fence,
+                target=target or {},
+                operation_id=str(uuid.uuid5(uuid.NAMESPACE_URL, f"{behavior.behavior_id}:{epoch}")),
+            )
+            await MarkWarmupEpisodeNoopUseCase(episodes=self.episodes).execute(
+                episode_uuid=episode.episode_uuid,
+                reason="rest_or_no_eligible_target",
+            )
+            return
+
+        await self._plan_episode_or_noop(
+            account_id=account_id,
+            goal=goal,
+            planned_start=behavior.not_before,
+            planned_end=behavior.not_before + timedelta(minutes=30),
+            expected_work_fence=program.work_fence,
+            target=target,
+            operation_id=str(uuid.uuid5(uuid.NAMESPACE_URL, f"{behavior.behavior_id}:{epoch}")),
+        )
+
+    async def _plan_episode_or_noop(self, **kwargs):
+        try:
+            return await PlanWarmupEpisodeUseCase(
+                programs=self.programs,
+                episodes=self.episodes,
+                planner=self._planner_client(),
+                experiment=self._experiment,
+            ).execute(**kwargs)
+        except WarmupUseCaseError as exc:
+            if exc.reason_code not in {"planner_abstain", "scenario_not_allowed"}:
+                raise
+            episode = await PlanWarmupEpisodeUseCase(
+                programs=self.programs,
+                episodes=self.episodes,
+                planner=self._planner_client(),
+                experiment=self._experiment,
+            ).execute(
+                **{**kwargs, "goal": "rest"},
+            )
+            await MarkWarmupEpisodeNoopUseCase(episodes=self.episodes).execute(
+                episode_uuid=episode.episode_uuid,
+                reason=exc.reason_code,
+            )
+            return episode
+
+    def _target_candidate(self, targets, behavior_id: str, epoch: int) -> dict[str, Any] | None:
+        if not targets:
+            return None
+        ordered = sorted(targets, key=lambda item: (item.peer_id, item.id or 0))
+        index = int.from_bytes(hashlib.sha256(f"{behavior_id}:{epoch}".encode()).digest()[:4], "big") % len(ordered)
+        target = ordered[index]
+        return {
+            "target_id": target.id,
+            "peer_id": target.peer_id,
+            "peer_type": target.peer_type,
+            "username": target.username,
+            "topics": target.topics,
+            "language": target.language,
+            "discussion_allowed": target.discussion_allowed,
+            "membership": target.membership,
+        }
+
+    async def run_due(self, *, account_id: int, now: datetime | None = None) -> None:
+        current = now or datetime.now(UTC)
+        await self._poll_subscriptions(account_id=account_id, now=current)
+        due = await ListDueWarmupEpisodesQuery(episodes=self.episodes).execute(now=current, limit=10)
+        for episode in due:
+            if episode.account_id != account_id:
+                continue
+            await self._run_episode(episode.episode_uuid, now=current)
+
+    async def _run_episode(self, episode_uuid: str, *, now: datetime) -> None:
+        episode = await self.episodes.get_or_raise(episode_uuid)
+        if episode.state not in {WarmupEpisodeState.SCHEDULED, WarmupEpisodeState.ADMITTED}:
+            return
+        previous_state = episode.state
+        episode.state = WarmupEpisodeState.RUNNING
+        episode.updated_at = now
+        episode = await self.episodes.transition(episode, expected_state=previous_state)
+        if episode.coexistence_policy == WorkMode.PASSIVE_SHARED:
+            mode = ScenarioMode.PASSIVE_SHARED
+        elif settings.warmup_community_enabled:
+            mode = ScenarioMode.COMMUNITY
+        else:
+            mode = ScenarioMode.PASSIVE
+        definition = self.scenarios.resolve(episode.goal, mode)
+        if definition is None:
+            await MarkWarmupEpisodeNoopUseCase(episodes=self.episodes).execute(
+                episode_uuid=episode_uuid,
+                reason="scenario_not_allowed",
+            )
+            return
+
+        target = await self._fresh_target(episode.target, account_id=episode.account_id)
+        if not self._preconditions(definition, target):
+            await MarkWarmupEpisodeNoopUseCase(episodes=self.episodes).execute(
+                episode_uuid=episode_uuid,
+                reason="context_or_knowledge_missing",
+            )
+            return
+
+        if definition.action_class == WarmupActionClass.BG_POST_COMMENT and await self.conversations.is_one_shot_complete(
+            account_id=episode.account_id,
+            peer_id=target["peer_id"],
+            root_message_id=target["message_id"],
+        ):
+            await MarkWarmupEpisodeNoopUseCase(episodes=self.episodes).execute(
+                episode_uuid=episode_uuid,
+                reason="one_shot_complete",
+            )
+            return
+
+        if definition.requires_knowledge:
+            try:
+                knowledge = await GetApprovedWarmupKnowledgeQuery(
+                    knowledge=__import__("warmup_sqlite").WarmupKnowledgeRepository()
+                ).execute(
+                    topic=(target.get("topics") or ["general"])[0],
+                    locale=target.get("language") or "ru",
+                    now=now,
+                )
+                target = {
+                    **target,
+                    "knowledge": {
+                        "id": knowledge.id,
+                        "version": knowledge.version,
+                        "content": knowledge.content,
+                        "applicability": knowledge.applicability,
+                        "source_ref": knowledge.source_ref,
+                    },
+                }
+            except Exception:
+                await MarkWarmupEpisodeNoopUseCase(episodes=self.episodes).execute(
+                    episode_uuid=episode_uuid,
+                    reason="approved_knowledge_missing",
+                )
+                return
+
+        text = None
+        if definition.requires_writer:
+            request = WritingRequest(
+                request_id=episode_uuid,
+                goal=episode.goal,
+                context_hash=self._context_hash(target, episode.goal, episode.work_fence),
+                snapshot=target,
+                style="plain",
+            )
+            text = await self._writer_client().write(request)
+            if text is None:
+                await MarkWarmupEpisodeNoopUseCase(episodes=self.episodes).execute(
+                    episode_uuid=episode_uuid,
+                    reason="writer_abstain",
+                )
+                return
+            text = validate_writer_text(text, language=target.get("language"))
+            if text is None or await self.actions.text_used(account_id=episode.account_id, text=text):
+                await MarkWarmupEpisodeNoopUseCase(episodes=self.episodes).execute(
+                    episode_uuid=episode_uuid,
+                    reason="writer_content_rejected",
+                )
+                return
+
+        # Revalidate immutable context after writer, before any mutation.
+        refreshed = await self._fresh_target(episode.target, account_id=episode.account_id)
+        if definition.requires_writer and refreshed.get("message_id") != target.get("message_id"):
+            await MarkWarmupEpisodeNoopUseCase(episodes=self.episodes).execute(
+                episode_uuid=episode_uuid,
+                reason="stale_context_after_writer",
+            )
+            return
+
+        request_id = f"{episode_uuid}:{definition.scenario_id}"
+        action = await AdmitWarmupActionUseCase(
+            programs=self.programs,
+            episodes=self.episodes,
+            actions=self.actions,
+            capabilities=self.capabilities,
+        ).execute(
+            episode_uuid=episode_uuid,
+            request_id=request_id,
+            action_class=definition.action_class,
+            target=target,
+            payload={"text": text} if text else {},
+            context_hash=self._context_hash(target, episode.goal, episode.work_fence),
+            not_before=episode.planned_start,
+            deadline=episode.planned_end,
+            expected_work_fence=episode.work_fence,
+            now=datetime.now(UTC),
+        )
+        request_id = action.request_id
+        if action.outcome == WarmupActionOutcome.UNKNOWN:
+            return
+        if action.outcome in {
+            WarmupActionOutcome.SUCCEEDED,
+            WarmupActionOutcome.RECONCILED_SUCCESS,
+            WarmupActionOutcome.FAILED,
+            WarmupActionOutcome.RECONCILED_FAILED,
+        }:
+            return
+
+        if mode == ScenarioMode.PASSIVE_SHARED:
+            try:
+                await self.coordinator.plan_background(
+                    account_id=episode.account_id,
+                    request_id=request_id,
+                    action_class=definition.action_class,
+                    work_fence=episode.work_fence,
+                )
+                await self.coordinator.admit_background(
+                    account_id=episode.account_id,
+                    request_id=request_id,
+                    work_fence=episode.work_fence,
+                )
+            except WorkAdmissionError as exc:
+                await MarkWarmupEpisodeNoopUseCase(episodes=self.episodes).execute(
+                    episode_uuid=episode_uuid,
+                    reason=f"work_admission:{exc.reason_code}",
+                )
+                return
+
+        if action.state.value == "submitted":
+            await self._apply_outcome(
+                request_id=request_id,
+                outcome=WarmupActionOutcome.UNKNOWN,
+                result=None,
+                task_error={"type": "submit_outcome_missing"},
+            )
+            return
+
+        await MarkWarmupActionSubmittedUseCase(actions=self.actions).execute(
+            request_id=request_id,
+            ks_go_task_uuid=None,
+        )
+        try:
+            result = await self._execute_action(
+                action_class=definition.action_class,
+                account_id=episode.account_id,
+                target=target,
+                text=text,
+                request_id=request_id,
+            )
+        except (httpx.HTTPError, TimeoutError) as exc:
+            await self._apply_outcome(
+                request_id=request_id,
+                outcome=WarmupActionOutcome.UNKNOWN,
+                result=None,
+                task_error={"type": type(exc).__name__, "message": str(exc)},
+            )
+            if mode == ScenarioMode.PASSIVE_SHARED:
+                await self.coordinator.complete_permit(
+                    __import__("ks_dispatcher.warmup.coordinator", fromlist=["WorkPermit"]).WorkPermit(
+                        account_id=episode.account_id,
+                        request_id=request_id,
+                        origin="warmup_shared",
+                        work_fence=episode.work_fence,
+                        snapshot_epoch=0,
+                    )
+                )
+            return
+        except Exception as exc:
+            await self._apply_outcome(
+                request_id=request_id,
+                outcome=WarmupActionOutcome.FAILED,
+                result=None,
+                task_error={"type": type(exc).__name__, "message": str(exc)},
+            )
+            if mode == ScenarioMode.PASSIVE_SHARED:
+                await self.coordinator.complete_permit(
+                    __import__("ks_dispatcher.warmup.coordinator", fromlist=["WorkPermit"]).WorkPermit(
+                        account_id=episode.account_id,
+                        request_id=request_id,
+                        origin="warmup_shared",
+                        work_fence=episode.work_fence,
+                        snapshot_epoch=0,
+                    )
+                )
+            return
+
+        outcome = self._outcome_for_result(result)
+        await self._apply_outcome(
+            request_id=request_id,
+            outcome=outcome,
+            result=result,
+            task_error=result if result.get("error") else None,
+        )
+        if outcome == WarmupActionOutcome.SUCCEEDED:
+            if definition.action_class == WarmupActionClass.BG_READ and target.get("target_id"):
+                await RecordWarmupTargetObservationUseCase(observations=self.observations).execute(
+                    account_id=episode.account_id,
+                    target_id=target["target_id"],
+                    context={"goal": episode.goal, "result": result},
+                    observed_at=datetime.now(UTC),
+                )
+            if definition.action_class in {WarmupActionClass.BG_DIALOG_TURN, WarmupActionClass.BG_FREE_CHAT}:
+                await self.conversations.record_outgoing(
+                    account_id=episode.account_id,
+                    peer_id=target["peer_id"],
+                    topic_id=target.get("topic_id"),
+                    root_message_id=target.get("thread_root_id") or target.get("incoming_message_id") or target["message_id"],
+                    thread_epoch=episode.work_fence,
+                    outgoing_message_id=result.get("message_id"),
+                    context=target,
+                )
+            if definition.action_class == WarmupActionClass.BG_POST_COMMENT:
+                await MarkWarmupOneShotCompleteUseCase(conversations=self.conversations).execute(
+                    account_id=episode.account_id,
+                    peer_id=target["peer_id"],
+                    topic_id=target.get("topic_id"),
+                    root_message_id=target["message_id"],
+                    thread_epoch=episode.work_fence,
+                    outgoing_message_id=result.get("message_id"),
+                    context=target,
+                )
+        if mode == ScenarioMode.PASSIVE_SHARED:
+            await self.coordinator.complete_permit(
+                __import__("ks_dispatcher.warmup.coordinator", fromlist=["WorkPermit"]).WorkPermit(
+                    account_id=episode.account_id,
+                    request_id=request_id,
+                    origin="warmup_shared",
+                    work_fence=episode.work_fence,
+                    snapshot_epoch=0,
+                )
+            )
+        episode.state = WarmupEpisodeState.COMPLETED if outcome == WarmupActionOutcome.SUCCEEDED else WarmupEpisodeState.FAILED
+        episode.reason = result.get("error")
+        episode.updated_at = datetime.now(UTC)
+        await self.episodes.transition(episode, expected_state=WarmupEpisodeState.RUNNING)
+
+    @staticmethod
+    def _outcome_for_result(result: dict[str, Any]) -> WarmupActionOutcome:
+        error_type = result.get("error_type")
+        error_text = str(result.get("error", "")).lower()
+        if error_type in {"TIMEOUT", "NETWORK", "HTTP_ERROR"} or any(
+            token in error_text for token in ("timed out", "timeout", "network", "connection")
+        ):
+            return WarmupActionOutcome.UNKNOWN
+        return WarmupActionOutcome.FAILED if result.get("error") else WarmupActionOutcome.SUCCEEDED
+
+    async def _apply_outcome(self, **kwargs):
+        action = await ApplyWarmupActionOutcomeUseCase(actions=self.actions, programs=self.programs).execute(**kwargs)
+        await self.outbox.create(
+            aggregate_id=str(action.account_id),
+            revision=int(action.updated_at.timestamp()) if action.updated_at else 0,
+            event_type="warmup.action.outcome",
+            payload={
+                "request_id": action.request_id,
+                "outcome": action.outcome.value,
+                "state": action.state.value,
+            },
+            dedup_key=f"warmup:action:{action.request_id}:{action.outcome.value}",
+        )
+        return action
+
+    def _preconditions(self, definition: ScenarioDefinition, target: dict[str, Any]) -> bool:
+        if not target.get("peer_id"):
+            return False
+        if definition.requires_incoming and not target.get("incoming_message_id") and not target.get("subscription_id"):
+            return False
+        if definition.requires_topic and target.get("topic_id") is None:
+            return False
+        if definition.action_class in {
+            WarmupActionClass.BG_POST_COMMENT,
+            WarmupActionClass.BG_REACTION,
+            WarmupActionClass.BG_VOTE,
+            WarmupActionClass.BG_BOT_BUTTON,
+        } and not target.get("message_id"):
+            return False
+        if definition.action_class in {
+            WarmupActionClass.BG_POST_COMMENT,
+            WarmupActionClass.BG_FREE_CHAT,
+            WarmupActionClass.BG_DIALOG_TURN,
+            WarmupActionClass.BG_REACTION,
+        }:
+            if target.get("peer_type") != "channel":
+                return False
+            if target.get("membership") != "joined" or not target.get("discussion_allowed", False):
+                return False
+            if target.get("slowmode_seconds", 0) > 0:
+                return False
+        if definition.goal == "answer_question":
+            question_text = str(target.get("text", "")).strip()
+            if not target.get("question") and not question_text.endswith("?"):
+                return False
+        if definition.action_class == WarmupActionClass.BG_BOT_BUTTON:
+            if not target.get("bot_whitelisted") or not target.get("button_data"):
+                return False
+        if definition.action_class == WarmupActionClass.BG_VOTE and not target.get("option"):
+            return False
+        return True
+
+    async def _fresh_target(self, target: dict[str, Any], *, account_id: int) -> dict[str, Any]:
+        fresh = dict(target)
+        if not fresh.get("username"):
+            return fresh
+        account = get_account_by_id(account_id)
+        if account is None:
+            return fresh
+        peer = await self.telegram.resolve_peer(account["session_id"], fresh["username"])
+        dialog = await self.telegram.get_peer_dialog(account["session_id"], peer)
+        dialog_data = dialog.get("dialog", dialog)
+        if dialog_data.get("kicked") or dialog_data.get("left"):
+            fresh["membership"] = "left"
+        else:
+            fresh["membership"] = "joined"
+        if "can_send_messages" in dialog_data:
+            fresh["discussion_allowed"] = bool(dialog_data["can_send_messages"])
+        history = await self.telegram.get_chat_history(account["session_id"], peer, limit=1)
+        if history.get("error"):
+            return fresh
+        messages = self.read_executor._parse_chat_messages(history.get("result", history))
+        if messages:
+            latest = messages[0]
+            fresh.update({
+                "message_id": latest.get("id"),
+                "text": latest.get("text", ""),
+                "date": latest.get("date"),
+            })
+        return fresh
+
+    def _context_hash(self, target: dict[str, Any], goal: str, work_fence: int) -> str:
+        payload = json.dumps({"target": target, "goal": goal}, sort_keys=True, ensure_ascii=False)
+        return hashlib.sha256(payload.encode()).hexdigest()
+
+    async def _execute_action(
+        self,
+        *,
+        action_class: WarmupActionClass,
+        account_id: int,
+        target: dict[str, Any],
+        text: str | None,
+        request_id: str | None = None,
+    ) -> dict[str, Any]:
+        account = get_account_by_id(account_id)
+        if account is None:
+            return {"error": "account_not_found"}
+        session_id = account["session_id"]
+        username = target.get("username")
+        if action_class == WarmupActionClass.BG_READ:
+            if not username:
+                return {"error": "target_username_required"}
+            return await self.read_executor._read_messages(
+                session_id,
+                {"channel_username": username, "duration_seconds": 0},
+            )
+        if action_class == WarmupActionClass.BG_READ_MARK:
+            peer = await self.telegram.resolve_peer(session_id, username)
+            return await self.telegram.mark_history_read(session_id, peer, max_id=int(target["message_id"]))
+        if action_class == WarmupActionClass.BG_JOIN:
+            return await self.telegram.join_chat(session_id, username, request_id=request_id)
+        if action_class == WarmupActionClass.BG_LEAVE:
+            peer = await self.telegram.resolve_peer(session_id, username)
+            return await self.telegram.leave_chat(session_id, peer, request_id=request_id)
+        if action_class == WarmupActionClass.BG_REACTION:
+            return await self.telegram.send_reaction(session_id, username, int(target["message_id"]), target.get("emoji", "👍"), request_id=request_id)
+        if action_class in {WarmupActionClass.BG_POST_COMMENT, WarmupActionClass.BG_FREE_CHAT, WarmupActionClass.BG_DIALOG_TURN}:
+            peer = await self.telegram.resolve_peer(session_id, username)
+            return await self.telegram.send_reply(
+                session_id,
+                peer,
+                text or "",
+                reply_to_msg_id=target.get("message_id") if action_class == WarmupActionClass.BG_POST_COMMENT else target.get("incoming_message_id"),
+                request_id=request_id,
+            )
+        if action_class == WarmupActionClass.BG_VOTE:
+            peer = await self.telegram.resolve_peer(session_id, username)
+            return await self.telegram.vote_poll(session_id, peer, int(target["message_id"]), target.get("option", "0"), request_id=request_id)
+        if action_class == WarmupActionClass.BG_BOT_BUTTON:
+            peer = await self.telegram.resolve_peer(session_id, username)
+            return await self.telegram.press_bot_button(session_id, peer, int(target["message_id"]), target["button_data"], request_id=request_id)
+        return {"error": "unsupported_action_class"}
+
+    async def _poll_subscriptions(self, *, account_id: int, now: datetime) -> None:
+        account = get_account_by_id(account_id)
+        if account is None:
+            return
+        for target in await self.targets.list_eligible(account_id=account_id):
+            username = target.username
+            if not username:
+                continue
+            subscription_id = f"poll:{account_id}:{target.peer_id}"
+            await self.subscriptions.ensure(
+                account_id=account_id,
+                peer_id=target.peer_id,
+                subscription_id=subscription_id,
+            )
+            peer = await self.telegram.resolve_peer(account["session_id"], username)
+            history = await self.telegram.get_chat_history(account["session_id"], peer, limit=20)
+            if history.get("error"):
+                continue
+            messages = self.read_executor._parse_chat_messages(history.get("result", history))
+            for message in messages:
+                message_id = message.get("id")
+                if not message_id:
+                    continue
+                await ApplyWarmupIncomingMessageUseCase(
+                    programs=self.programs,
+                    signals=__import__("warmup_sqlite").WarmupSignalRepository(),
+                    plan=PlanWarmupEpisodeUseCase(
+                        programs=self.programs,
+                        episodes=self.episodes,
+                        planner=self._planner_client(),
+                        experiment=self._experiment,
+                    ),
+                    conversations=self.conversations,
+                ).execute(
+                    account_id=account_id,
+                    peer_id=target.peer_id,
+                    message_id=message_id,
+                    subscription_id=subscription_id,
+                    received_at=now,
+                    payload={
+                        "peer_type": target.peer_type,
+                        "username": username,
+                        "target_id": target.id,
+                        "membership": "joined",
+                        "discussion_allowed": target.discussion_allowed,
+                        "language": target.language,
+                        "topic_id": message.get("topic_id"),
+                        "text": message.get("text", ""),
+                        "sender_id": message.get("sender_id"),
+                        "date": message.get("date"),
+                        "reply_to_msg_id": message.get("reply_to_msg_id"),
+                        "thread_root_id": message.get("thread_root_id"),
+                        "mentioned": message.get("mentioned", False),
+                        "correct_own_answer": message.get("correct_own_answer", False),
+                    },
+                )
+
+    async def execute_work_action(self, *, account_id: int, work_fence: int, request_id: str, operation):
+        """Run the actual order action through the same durable executor lane."""
+        permit = await self.coordinator.admit_work(
+            account_id=account_id,
+            work_fence=work_fence,
+            request_id=request_id,
+        )
+        try:
+            result = await operation()
+        except Exception:
+            await self.coordinator.yield_permit(permit)
+            raise
+        await self.coordinator.complete_permit(permit)
+        await self.coordinator.yield_work_pending(account_id=account_id, request_id=request_id)
+        return result
+
+    async def attach_work(
+        self,
+        *,
+        account_id: int,
+        work_id: int,
+        work_type: WorkType = WorkType.ORDER,
+        work_mode: WorkMode = WorkMode.EXCLUSIVE,
+        now: datetime | None = None,
+    ):
+        """Pre-order reservation path with readiness and actual drain before commit."""
+        return await WarmupWorkAssignmentService(
+            programs=self.programs,
+            domain=self.domain,
+            handoffs=self.handoffs,
+            work_assignments=self.work_assignments,
+            outbox=self.outbox,
+            legacy_permission=settings.warmup_legacy_permission,
+            actions=self.actions,
+            episodes=self.episodes,
+        ).attach(
+            account_id=account_id,
+            work_id=work_id,
+            work_type=work_type,
+            work_mode=work_mode,
+            required=True,
+            now=now,
+        )
+
+    async def detach_work(self, *, account_id: int, now: datetime | None = None):
+        return await DetachWarmupWorkUseCase(
+            programs=self.programs,
+            domain=self.domain,
+            outbox=self.outbox,
+            work_assignments=self.work_assignments,
+        ).execute(account_id=account_id, now=now)
+
+    async def reconcile_unknown_with_evidence(
+        self,
+        *,
+        request_id: str,
+        task_uuid: str,
+        success: bool,
+        result: dict[str, Any] | None = None,
+        task_error: dict[str, Any] | None = None,
+    ):
+        """Reconcile only operator/evidence-backed UNKNOWN, never a blind retry."""
+        return await ReconcileWarmupUnknownActionUseCase(actions=self.actions, programs=self.programs).execute(
+            request_id=request_id,
+            ks_go_task_uuid=task_uuid,
+            outcome=WarmupActionOutcome.RECONCILED_SUCCESS if success else WarmupActionOutcome.RECONCILED_FAILED,
+            result=result,
+            task_error=task_error,
+            completed_at=datetime.now(UTC),
+        )

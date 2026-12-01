@@ -1,0 +1,186 @@
+"""End-to-end offline checks for the full HitUp warmup runtime."""
+
+from __future__ import annotations
+
+from datetime import UTC, datetime, timedelta
+from unittest.mock import AsyncMock
+
+import httpx
+import pytest
+
+import database
+import warmup_runtime as runtime_module
+from config import settings
+from ks_core.schema.warmup import (
+    BehaviorPlan,
+    WarmupActionOutcome,
+    WarmupExperimentArm,
+    WarmupTarget,
+    WorkMode,
+    WorkType,
+)
+from warmup_runtime import FullWarmupRuntime
+from warmup_sqlite import (
+    WarmupBehaviorPlanRepository,
+    WarmupProgramRepository,
+    WarmupTargetRepository,
+)
+
+from .helpers import NOW
+
+
+@pytest.fixture(autouse=True)
+def _full_logic_flags(monkeypatch):
+    monkeypatch.setattr(settings, "warmup_full_logic_enabled", True)
+    monkeypatch.setattr(settings, "warmup_passive_enabled", True)
+    monkeypatch.setattr(settings, "warmup_community_enabled", True)
+    monkeypatch.setattr(settings, "warmup_passive_shared_enabled", False)
+    monkeypatch.setattr(settings, "warmup_order_coexistence", "exclusive")
+    yield
+    monkeypatch.undo()
+
+
+@pytest.fixture
+def sqlite_db(tmp_path, monkeypatch):
+    monkeypatch.setattr(database, "DATABASE_PATH", str(tmp_path / "sessions.db"))
+    database.init_database()
+    with database.get_db_connection() as conn:
+        conn.execute(
+            "INSERT INTO accounts (id, session_id, phone_number, account_type, warmup_stage) VALUES (42, ?, ?, 'warmup', 1)",
+            ("runtime-session", "test"),
+        )
+    return database
+
+
+def _runtime() -> FullWarmupRuntime:
+    settings.warmup_full_logic_enabled = True
+    settings.warmup_passive_enabled = True
+    settings.warmup_community_enabled = True
+    runtime = FullWarmupRuntime(telegram=AsyncMock())
+    runtime._experiment.arm_for = AsyncMock(return_value=WarmupExperimentArm.COMMUNITY)
+    runtime.read_executor._read_messages = AsyncMock(
+        return_value={"status": "completed", "messages_read": 3, "reactions_sent": 0, "messages_saved": 0}
+    )
+    runtime.telegram.resolve_peer = AsyncMock(return_value={"input_peer": {"channel_id": 100}})
+    runtime.telegram.get_peer_dialog = AsyncMock(return_value={"dialog": {}})
+    runtime.telegram.get_chat_history = AsyncMock(return_value={"result": {"messages": []}})
+    runtime._behavior_generator.replan = lambda instance, *, plan_epoch, now=None: BehaviorPlan(
+        behavior_id=instance.behavior_id,
+        plan_epoch=plan_epoch,
+        not_before=datetime.now(UTC) - timedelta(seconds=1),
+        goal="read_updates",
+    )
+    return runtime
+
+
+async def _target(account_id: int) -> None:
+    await WarmupTargetRepository().upsert(
+        WarmupTarget(
+            account_id=account_id,
+            peer_id=100,
+            peer_type="channel",
+            username="@runtime",
+            status="ELIGIBLE",
+            topics=["technology"],
+            language="ru",
+            discussion_allowed=True,
+            membership="joined",
+            created_at=NOW,
+            updated_at=NOW,
+        )
+    )
+
+
+@pytest.mark.asyncio
+async def test_full_runtime_read_cycle_persists_action_and_observation(sqlite_db, monkeypatch) -> None:
+    runtime = _runtime()
+    monkeypatch.setattr(runtime_module, "verify_account_status_via_api", AsyncMock(return_value=None))
+    await _target(42)
+
+    await runtime.warmup_account(42)
+
+    program = await runtime.programs.get_or_raise(42)
+    assert program.health.value == "healthy"
+    with sqlite_db.get_db_connection() as conn:
+        action = conn.execute("SELECT outcome, state FROM warmup_action_records").fetchone()
+        observation = conn.execute("SELECT COUNT(*) FROM warmup_target_observations").fetchone()[0]
+        episode = conn.execute("SELECT state FROM warmup_episode_records").fetchone()
+    assert action["outcome"] == WarmupActionOutcome.SUCCEEDED.value
+    assert episode["state"] == "completed"
+    assert observation == 1
+    assert (await runtime.subscriptions.list(account_id=42))[0]["peer_id"] == 100
+
+
+@pytest.mark.asyncio
+async def test_full_runtime_shared_comment_is_one_shot(sqlite_db, monkeypatch) -> None:
+    runtime = _runtime()
+    monkeypatch.setattr(settings, "warmup_passive_shared_enabled", True)
+    monkeypatch.setattr(settings, "warmup_order_coexistence", "passive_shared")
+    monkeypatch.setattr(
+        runtime_module,
+        "verify_account_status_via_api",
+        AsyncMock(return_value={"passive_only": True, "status": 1, "work_id": 42}),
+    )
+    runtime._experiment.arm_for = AsyncMock(return_value=WarmupExperimentArm.SHARED_EXPERIMENT)
+    runtime._behavior_generator.replan = lambda instance, *, plan_epoch, now=None: BehaviorPlan(
+        behavior_id=instance.behavior_id,
+        plan_epoch=plan_epoch,
+        not_before=datetime.now(UTC) - timedelta(seconds=1),
+        goal="comment_on_post",
+    )
+    runtime._writer = AsyncMock()
+    runtime._writer.write = AsyncMock(return_value="Короткий контекстный ответ")
+    runtime.telegram.send_reply = AsyncMock(return_value={"success": True, "message_id": 99})
+    await _target(42)
+    runtime.telegram.get_chat_history = AsyncMock(
+        return_value={"result": {"messages": [{"id": 55, "message": "context post"}]}}
+    )
+
+    program = await runtime._ensure_program(42)
+    await runtime._attach(program, mode=WorkMode.PASSIVE_SHARED, work_id=42, now=NOW)
+    await runtime.coordinator.attach(
+        account_id=42,
+        work_id=42,
+        work_type=WorkType.ORDER,
+        work_mode=WorkMode.PASSIVE_SHARED,
+        work_fence=1,
+    )
+    await runtime._plan_next(account_id=42, now=datetime.now(UTC))
+    await runtime.run_due(account_id=42)
+    await runtime.warmup_account(42)
+
+    runtime.telegram.send_reply.assert_awaited_once()
+    program = await runtime.programs.get_or_raise(42)
+    assert program.work_mode == WorkMode.PASSIVE_SHARED
+    with sqlite_db.get_db_connection() as conn:
+        assert conn.execute("SELECT state FROM warmup_conversations").fetchone()[0] == "ONE_SHOT_COMPLETE"
+
+
+@pytest.mark.asyncio
+async def test_full_runtime_unknown_is_not_retried_and_reconciles_by_id(sqlite_db) -> None:
+    runtime = _runtime()
+    runtime.read_executor._read_messages = AsyncMock(side_effect=httpx.TimeoutException("lost outcome"))
+    runtime._experiment.arm_for = AsyncMock(return_value=WarmupExperimentArm.PASSIVE)
+    await _target(42)
+    await runtime._ensure_program(42)
+    episode = await runtime._ensure_program(42)
+    await runtime._plan_next(account_id=42, now=datetime.now(UTC))
+    with sqlite_db.get_db_connection() as conn:
+        episode_uuid = conn.execute("SELECT episode_uuid FROM warmup_episode_records").fetchone()[0]
+
+    await runtime._run_episode(episode_uuid, now=datetime.now(UTC))
+    await runtime._run_episode(episode_uuid, now=datetime.now(UTC))
+
+    runtime.read_executor._read_messages.assert_awaited_once()
+    request_id = f"{episode_uuid}:P02"
+    with sqlite_db.get_db_connection() as conn:
+        assert conn.execute("SELECT outcome FROM warmup_action_records WHERE request_id = ?", (request_id,)).fetchone()[0] == "unknown"
+
+    await runtime.reconcile_unknown_with_evidence(
+        request_id=request_id,
+        task_uuid=request_id,
+        success=True,
+        result={"message_id": 1},
+    )
+    with sqlite_db.get_db_connection() as conn:
+        assert conn.execute("SELECT outcome FROM warmup_action_records WHERE request_id = ?", (request_id,)).fetchone()[0] == "reconciled_success"

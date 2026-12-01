@@ -17,6 +17,7 @@ from executor import ActionExecutor
 from config import settings
 from safety_switch import is_warmup_actions_paused
 from work import ensure_warmup_program, reconcile_order_activity
+from warmup_runtime import FullWarmupRuntime
 from database import (
     get_accounts_for_warmup,
     get_account,
@@ -63,6 +64,7 @@ class WarmupScheduler:
         self.conversation_engine = get_conversation_engine(self.telegram_client)
         self.group_engine = get_group_engine(self.telegram_client)
         self.real_chat_engine = RealChatEngine(self.telegram_client)
+        self.full_runtime = FullWarmupRuntime(telegram=self.telegram_client) if settings.warmup_full_logic_enabled else None
 
         self.is_running = False
         self.started_at = None
@@ -235,21 +237,21 @@ class WarmupScheduler:
                         continue
                 
                 # ========== PHASE 1.2: Private Conversations ==========
-                if self.enable_private_conversations and self._social_processing_allowed():
+                if self.enable_private_conversations and self._social_processing_allowed() and not settings.warmup_full_logic_enabled:
                     try:
                         await self._process_conversations()
                     except Exception as e:
                         logger.error(f"Error processing conversations: {e}")
 
                 # ========== PHASE 1.3: Group Chats ==========
-                if self.enable_group_chats and self._social_processing_allowed():
+                if self.enable_group_chats and self._social_processing_allowed() and not settings.warmup_full_logic_enabled:
                     try:
                         await self._process_groups()
                     except Exception as e:
                         logger.error(f"Error processing groups: {e}")
 
                 # ========== PHASE 2: Real Public Chat Participation ==========
-                if self.enable_real_chat_participation and self._social_processing_allowed():
+                if self.enable_real_chat_participation and self._social_processing_allowed() and not settings.warmup_full_logic_enabled:
                     try:
                         await self._process_real_chat_participation()
                     except Exception as e:
@@ -387,6 +389,10 @@ class WarmupScheduler:
                 logger.warning(f"⚠️ SKIPPING warmup for session {session_id}: {skip_reason}")
                 logger.warning(f"   This session will be excluded from warmup to save LLM tokens")
                 logger.info("=" * 100)
+                return
+
+            if settings.warmup_full_logic_enabled:
+                await self.full_runtime.warmup_account(account_id)
                 return
 
             # 1.6. Pre-warmup check and durable work-admission decision.

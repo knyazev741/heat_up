@@ -1,0 +1,1 @@
+"""Pure warmup domain services."""
