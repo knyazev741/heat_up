@@ -44,6 +44,11 @@ from ks_core.schema.warmup import (
 def init_warmup_schema() -> None:
     """Create additive domain tables; no production data is removed."""
     with get_db_connection() as conn:
+        conn.execute(
+            "CREATE TABLE IF NOT EXISTS warmup_schema_meta (version INTEGER NOT NULL, updated_at TEXT NOT NULL)"
+        )
+        if conn.execute("SELECT version FROM warmup_schema_meta LIMIT 1").fetchone() is not None:
+            return
         conn.executescript(
             """
             CREATE TABLE IF NOT EXISTS warmup_program_records (
@@ -247,6 +252,7 @@ def init_warmup_schema() -> None:
             FROM discovered_chats
             """
         )
+        conn.execute("INSERT INTO warmup_schema_meta (version, updated_at) VALUES (1, datetime('now'))")
 
 
 def _now() -> str:
