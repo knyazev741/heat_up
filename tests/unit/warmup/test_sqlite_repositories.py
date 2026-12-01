@@ -250,6 +250,26 @@ async def test_one_shot_comment_cannot_be_replayed(sqlite_db) -> None:
 
 
 @pytest.mark.asyncio
+async def test_discovered_chats_are_backfilled_as_targets(tmp_path, monkeypatch) -> None:
+    monkeypatch.setattr(database, "DATABASE_PATH", str(tmp_path / "sessions.db"))
+    database.init_database()
+    with database.get_db_connection() as conn:
+        conn.execute(
+            """
+            INSERT INTO discovered_chats
+            (account_id, chat_username, chat_type, is_joined, is_active, discovered_at)
+            VALUES (42, '@legacy', 'channel', 1, 1, ?)
+            """,
+            (datetime.now(UTC).isoformat(),),
+        )
+    database.init_database()
+    target = await WarmupTargetRepository().get_by_peer(account_id=42, peer_type="channel", peer_id=1)
+    assert target.status == "ELIGIBLE"
+    assert target.username == "@legacy"
+    assert target.membership == "joined"
+
+
+@pytest.mark.asyncio
 async def test_unit_of_work_rolls_back_all_writes(sqlite_db) -> None:
     programs = _programs()
     with pytest.raises(RuntimeError):

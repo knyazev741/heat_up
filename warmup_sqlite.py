@@ -232,6 +232,21 @@ def init_warmup_schema() -> None:
             );
             """
         )
+        # Preserve existing memberships discovered by the legacy HitUp path.
+        conn.execute(
+            """
+            INSERT OR IGNORE INTO warmup_targets
+            (account_id, peer_id, peer_type, username, status, language, topics,
+             discussion_allowed, membership, created_at, updated_at)
+            SELECT account_id, id, chat_type, chat_username,
+                   CASE WHEN is_active = 1 AND is_joined = 1 THEN 'ELIGIBLE' ELSE 'DISCOVERED' END,
+                   'ru', '["general"]',
+                   CASE WHEN is_joined = 1 AND chat_type = 'channel' THEN 1 ELSE 0 END,
+                   CASE WHEN is_joined = 1 THEN 'joined' ELSE 'not_joined' END,
+                   discovered_at, datetime('now')
+            FROM discovered_chats
+            """
+        )
 
 
 def _now() -> str:
