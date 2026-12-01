@@ -263,6 +263,8 @@ async def test_discovered_chats_are_backfilled_as_targets(tmp_path, monkeypatch)
             """,
             (datetime.now(UTC).isoformat(),),
         ).lastrowid
+    with database.get_db_connection() as conn:
+        conn.execute("DELETE FROM warmup_schema_meta")
     init_warmup_schema()
     targets = await WarmupTargetRepository().list_eligible(account_id=42)
     assert len(targets) == 1
