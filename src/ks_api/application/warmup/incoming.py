@@ -58,7 +58,7 @@ class ApplyWarmupIncomingMessageUseCase:
             root_message_id=root_message_id,
             thread_epoch=max(1, program.work_fence),
         )
-        if existing and existing["updated_at"] > received_at:
+        if existing and datetime.fromisoformat(existing["updated_at"]) > received_at:
             return None
         conversation = await self._conversations.record_incoming(
             account_id=account_id,
