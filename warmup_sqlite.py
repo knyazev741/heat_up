@@ -47,9 +47,8 @@ def init_warmup_schema() -> None:
         conn.execute(
             "CREATE TABLE IF NOT EXISTS warmup_schema_meta (version INTEGER NOT NULL, updated_at TEXT NOT NULL)"
         )
-        if conn.execute("SELECT version FROM warmup_schema_meta LIMIT 1").fetchone() is not None:
-            return
-        conn.executescript(
+        if conn.execute("SELECT version FROM warmup_schema_meta LIMIT 1").fetchone() is None:
+            conn.executescript(
             """
             CREATE TABLE IF NOT EXISTS warmup_program_records (
                 account_id INTEGER PRIMARY KEY,
@@ -252,7 +251,7 @@ def init_warmup_schema() -> None:
             FROM discovered_chats
             """
         )
-        conn.execute("INSERT INTO warmup_schema_meta (version, updated_at) VALUES (1, datetime('now'))")
+        conn.execute("INSERT OR IGNORE INTO warmup_schema_meta (version, updated_at) VALUES (1, datetime('now'))")
 
 
 def _now() -> str:
