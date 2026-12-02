@@ -1,0 +1,140 @@
+# Full Warmup Logic — production runbook
+
+## Статус
+
+HitUp `main` содержит полный контур утверждённой логики в `warmup_runtime.py`, `warmup_sqlite.py` и approved domain modules. Production image — `heat_up:36507de` плюс последующие schema/backfill fixes.
+
+Это реализация логики, а не доказательство эффективности или внешней несвязываемости аккаунтов.
+
+## Что реализовано
+
+| Контур | Реализация |
+|---|---|
+| Program | Непрерывная `WarmupProgram`; enrollment не повторяется |
+| WorkAssignment | `EXCLUSIVE` по умолчанию, explicit `PASSIVE_SHARED`, continuous detach |
+| Readiness | Typed decisions, TTL, health/evidence/manual-hold/UNKNOWN/close blockers |
+| Handoff | `Begin → Drain → Complete`, CAS, cancel reserved, submitted/UNKNOWN block |
+| Episode | Single active Episode per account, leases, expiry, restart recovery |
+| Action | request IDs, semantic dedup, RESERVED→SUBMITTED→SUCCEEDED/FAILED/UNKNOWN, outcome CAS |
+| Recovery | Matching request/task identity; operator evidence for direct transport; no blind retry |
+| Behavior | Independent secret BehaviorInstance, persistent plans, NOOP and writer abstention |
+| Targets | Legacy membership backfill, subscriptions with durable dedup, observations |
+| Threads | Reply/mention detection, roots, turn/TTL caps, incoming/outgoing transitions |
+| COMMUNITY | Join/leave, read, reactions, public comments, poll vote, whitelisted bot button |
+| PASSIVE_SHARED | Read/reaction/one-shot comment/whitelisted bot button only; work lane has priority |
+| Planner/writer | Independent persisted profiles, read-only planner tools, writer has no tools |
+| Experiments | Control/Passive/Community/Shared arms, aggregate cohort evidence |
+| Operations | API attach, cohort report, safety switch, backups and rollback |
+
+## Toggles
+
+Production pilot:
+
+```env
+SCHEDULER_ENABLED=false
+WARMUP_FULL_LOGIC_ENABLED=true
+WARMUP_PASSIVE_ENABLED=true
+WARMUP_COMMUNITY_ENABLED=true
+WARMUP_PILOT_ACCOUNT_IDS=212,216
+WARMUP_PRIVATE_CONVERSATIONS_ENABLED=false
+WARMUP_GROUP_CHATS_ENABLED=false
+WARMUP_REAL_CHAT_PARTICIPATION_ENABLED=false
+WARMUP_PASSIVE_SHARED_ENABLED=false
+WARMUP_READINESS_ENFORCE=false
+WARMUP_ORDER_COEXISTENCE=exclusive
+```
+
+`SCHEDULER_ENABLED=false` означает ручной запуск. Для автоматического цикла его можно включить только после проверки стабильности.
+
+## Фактические проверки
+
+- **147/147 offline tests** в последнем полном наборе.
+- **49/49 MBT traces** через реальные domain services.
+- Production read cycle: `evaluate_target → completed`, Action `succeeded`.
+- Production writer: `stale_context_after_writer` при появлении нового поста во время генерации. Это корректный NOOP, а не отправка устаревшего контекста.
+- Active Episode uniqueness, Handoff drain, one-shot comment, UNKNOWN recovery и CAS проверены на реальном SQLite.
+
+## Ручной запуск
+
+Через `WarmupScheduler.warmup_account(account_id)` или HTTP `POST /accounts/{id}/warmup-now` с Bearer token.
+
+Прямой planned cycle:
+
+```python
+from datetime import UTC, datetime, timedelta
+from scheduler import WarmupScheduler
+
+scheduler = WarmupScheduler()
+await scheduler.warmup_account(212)
+await scheduler.full_runtime.run_due(
+    account_id=212,
+    now=datetime.now(UTC) + timedelta(minutes=1),
+)
+```
+
+`BehaviorPlan` сохраняется. Если окно ещё не наступило, действий не будет. Если planned_end истёк, Episode получает `EXPIRED`, а не выполняется поздно.
+
+## Ключи и модели
+
+Секреты только в `/root/heat_up/.env` или secret manager:
+
+- `DEEPSEEK_API_KEY` — planner/writer.
+- `TELEGRAM_API_BASE_URL`, `TELEGRAM_API_KEY` — Telegram session RPC.
+- `ADMIN_API_BASE_URL` — health/status lookup.
+- `WARMUP_PLANNER_MODEL`, `WARMUP_WRITER_MODEL` — независимые defaults; assignments сохраняются по `(account_id, role)`.
+
+API token для HTTP endpoints создаётся отдельно:
+
+```bash
+docker exec heat_up_service python manage_tokens.py create \
+  --name "full-warmup-operator" \
+  --description "Full warmup pilot"
+```
+
+## Observation
+
+```bash
+curl http://127.0.0.1:8080/health
+curl http://127.0.0.1:8080/scheduler/status
+curl http://127.0.0.1:8080/accounts/212 -H "Authorization: Bearer $PILOT_API_TOKEN"
+curl http://127.0.0.1:8080/accounts/216 -H "Authorization: Bearer $PILOT_API_TOKEN"
+curl http://127.0.0.1:8080/warmup/cohort/report -H "Authorization: Bearer $PILOT_API_TOKEN"
+docker logs --tail 200 heat_up_service
+```
+
+Смотреть:
+
+- `warmup_episode_records`: `scheduled/completed/noop/expired`;
+- `warmup_action_records`: `reserved/submitted/succeeded/failed/unknown`;
+- `warmup_handoffs`: `attaching/draining/completed`;
+- `warmup_conversations`: incoming/outgoing and `ONE_SHOT_COMPLETE`;
+- `warmup_outbox`: outcome events;
+- `warmup_coordinator_state`: work fences and pending work.
+
+## Work attach перед первым work action
+
+```bash
+curl -X POST http://127.0.0.1:8080/warmup/work/attach \
+  -H "Authorization: Bearer $PILOT_API_TOKEN" \
+  -H "Content-Type: application/json" \
+  -d '{"account_id": 212, "work_id": 1001, "work_mode": "exclusive"}'
+```
+
+`PASSIVE_SHARED` требует отдельного `WARMUP_PASSIVE_SHARED_ENABLED=true` и `WARMUP_ORDER_COEXISTENCE=passive_shared`. Не включать их без фактической order integration и наблюдения приоритета.
+
+## UNKNOWN recovery
+
+`SUBMITTED` без результата не повторяется. `UNKNOWN` блокирует readiness/handoff. Reconcile разрешён только по совпадающему request ID и подтверждённому evidence; при наличии task UUID он тоже обязан совпасть. После reconcile оставшиеся UNKNOWN пересчитываются, поэтому один завершённый Action не скрывает другие открытые UNKNOWN.
+
+## Stop/rollback
+
+```bash
+curl -X POST http://127.0.0.1:8080/warmup-actions/switch \
+  -H "Authorization: Bearer $PILOT_API_TOKEN" \
+  -H "Content-Type: application/json" \
+  -d '{"paused": true, "reason": "stop full warmup pilot"}'
+```
+
+Или `docker stop heat_up_service`.
+
+Backup: `/root/backups/heat_up/pre-3c2eb7c`. Предыдущий stopped container сохраняется для rollback. Не включать COMMUNITY/SHARED на других аккаунтах без отдельного staged rollout и health checks.
