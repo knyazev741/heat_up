@@ -10,123 +10,150 @@
 <body data-ui>
   <section id="login-view" class="login-shell" aria-labelledby="login-title">
     <div class="login-panel">
-      <p class="brand-mark">HEAT UP / DOMAIN CONTROL</p>
+      <div class="login-brand"><span class="brand-symbol">H</span><span>HEAT UP</span></div>
+      <p class="brand-mark">DOMAIN CONTROL / 2026</p>
       <h1 id="login-title">Доступ к warmup-контуру</h1>
-      <p class="muted">Вход в production dashboard без legacy-экранов.</p>
+      <p class="muted">Операционная панель для Program, Targets, Episodes и Cohort.</p>
       <form id="login-form">
         <label for="password">Пароль администратора</label>
         <input id="password" name="password" type="password" autocomplete="current-password" required autofocus>
-        <button class="button primary" type="submit">Войти</button>
+        <button class="button primary" type="submit">Войти в контур <span aria-hidden="true">↗</span></button>
       </form>
       <p id="login-error" class="error" role="alert" hidden></p>
-      <p class="security-note">Сессия хранится только в подписанной HttpOnly cookie.</p>
+      <p class="security-note">Подписанная HttpOnly-сессия. Секреты и API-ключи не отображаются.</p>
     </div>
   </section>
 
-  <div id="app-shell" hidden>
-    <header class="topbar">
-      <a class="brand" href="#overview" data-route="overview">
-        <span class="brand-name">HEAT UP</span>
-        <span class="brand-subtitle">DOMAIN CONTROL</span>
-      </a>
-      <div class="topbar-actions">
-        <span id="connection-status" class="status-text">Проверка…</span>
-        <button id="refresh-button" class="button secondary" type="button">Обновить</button>
-        <button id="pause-button" class="button danger" type="button">Пауза</button>
-        <button id="logout-button" class="button ghost" type="button">Выйти</button>
+  <div id="app-shell" class="app-layout" hidden>
+    <aside id="sidebar" class="sidebar" aria-label="Навигация по контуру">
+      <div class="sidebar-brand">
+        <div class="brand-symbol">H</div>
+        <div><div class="brand-name">HEAT UP</div><div class="brand-subtitle">DOMAIN CONTROL</div></div>
       </div>
-    </header>
-
-    <nav class="main-nav" aria-label="Разделы">
-      <button class="nav-link active" data-route="overview" type="button">Обзор</button>
-      <button class="nav-link" data-route="accounts" type="button">Аккаунты</button>
-      <button class="nav-link" data-route="targets" type="button">Targets</button>
-      <button class="nav-link" data-route="episodes" type="button">Episodes</button>
-      <button class="nav-link" data-route="work" type="button">Работа</button>
-      <button class="nav-link" data-route="cohort" type="button">Cohort</button>
-      <button class="nav-link" data-route="search" type="button">Поиск</button>
-      <button class="nav-link" data-route="settings" type="button">Настройки</button>
-    </nav>
-
-    <main class="main-content">
-      <section id="overview" class="page-section active" aria-labelledby="overview-title">
-        <div class="section-heading">
-          <p class="section-kicker">WARMUP / OPERATIONS</p>
-          <h1 id="overview-title">Контур в реальном времени</h1>
-          <p class="section-intro">Health, Program, Episodes, Actions и work priority — только фактическое состояние.</p>
+      <div class="sidebar-caption">CONTROL PLANE</div>
+      <nav class="sidebar-nav">
+        <button class="nav-link active" data-route="overview" type="button"><span class="nav-icon">⌂</span><span>Обзор</span></button>
+        <button class="nav-link" data-route="accounts" type="button"><span class="nav-icon">◎</span><span>Аккаунты</span></button>
+        <button class="nav-link" data-route="targets" type="button"><span class="nav-icon">⊙</span><span>Targets</span></button>
+        <button class="nav-link" data-route="episodes" type="button"><span class="nav-icon">≡</span><span>Episodes</span></button>
+        <button class="nav-link" data-route="work" type="button"><span class="nav-icon">↔</span><span>Работа</span></button>
+        <button class="nav-link" data-route="cohort" type="button"><span class="nav-icon">▥</span><span>Cohort</span></button>
+        <button class="nav-link" data-route="search" type="button"><span class="nav-icon">⌕</span><span>Поиск</span></button>
+        <button class="nav-link" data-route="settings" type="button"><span class="nav-icon">⚙</span><span>Настройки</span></button>
+      </nav>
+      <div class="sidebar-footer">
+        <div class="pilot-card">
+          <span class="live-indicator"><i></i> LIVE</span>
+          <strong id="pilot-mode">Full logic</strong>
+          <span id="pilot-ids">212, 216</span>
+          <small>Allowlist / manual only</small>
         </div>
-        <div id="overview-stats" class="stats-grid" aria-live="polite"></div>
-        <div class="content-split">
-          <section class="panel">
-            <div class="panel-heading"><h2>Последние Episodes</h2><span class="panel-note">окно и исход</span></div>
-            <div class="table-wrap"><table><thead><tr><th>Цель</th><th>Состояние</th><th>Окно</th></tr></thead><tbody id="overview-episodes"></tbody></table></div>
-          </section>
-          <section class="panel">
-            <div class="panel-heading"><h2>UNKNOWN / work</h2><span class="panel-note">не ретраим</span></div>
-            <div id="overview-work" class="metric-list"></div>
-          </section>
+      </div>
+    </aside>
+    <div id="sidebar-overlay" class="sidebar-overlay" hidden></div>
+
+    <div class="workspace">
+      <header class="topbar">
+        <div class="topbar-left">
+          <button id="mobile-menu-button" class="icon-button mobile-only" type="button" aria-label="Открыть навигацию">☰</button>
+          <div class="breadcrumb"><span>HEAT UP</span><span class="breadcrumb-separator">/</span><strong id="current-section">Обзор</strong></div>
         </div>
-      </section>
-
-      <section id="accounts" class="page-section" aria-labelledby="accounts-title" hidden>
-        <div class="section-heading"><p class="section-kicker">PROGRAM / ACCOUNTS</p><h1 id="accounts-title">Аккаунты и допуск</h1><p class="section-intro">Admin session ID — сессия, не заказ. Внутренний `accounts.id` используется для warmup.</p></div>
-        <div class="panel"><div class="table-wrap"><table><thead><tr><th>ID / сессия</th><th>Health</th><th>Program</th><th>Работа</th><th>Allowlist</th><th>Действия</th></tr></thead><tbody id="accounts-table"></tbody></table></div></div>
-      </section>
-
-      <section id="targets" class="page-section" aria-labelledby="targets-title" hidden>
-        <div class="section-heading"><p class="section-kicker">TARGETS / MEMBERSHIPS</p><h1 id="targets-title">Каналы и разрешения</h1><p class="section-intro">Только фактические memberships и проверенные eligibility flags.</p></div>
-        <div class="panel"><div class="table-wrap"><table><thead><tr><th>Канал</th><th>Аккаунт</th><th>Eligibility</th><th>Membership</th><th>Обсуждение</th><th>Темы</th></tr></thead><tbody id="targets-table"></tbody></table></div></div>
-      </section>
-
-      <section id="episodes" class="page-section" aria-labelledby="episodes-title" hidden>
-        <div class="section-heading"><p class="section-kicker">EPISODES / ACTION INTENTS</p><h1 id="episodes-title">План и фактические действия</h1><p class="section-intro">Один активный Episode на аккаунт. UNKNOWN никогда не ретраится вслепую.</p></div>
-        <div class="content-split">
-          <div class="panel"><div class="table-wrap"><table><thead><tr><th>Episode</th><th>Цель</th><th>Состояние</th><th>Причина</th></tr></thead><tbody id="episodes-table"></tbody></table></div></div>
-          <div class="panel"><div class="table-wrap"><table><thead><tr><th>Request</th><th>Class</th><th>Outcome</th><th>Task</th></tr></thead><tbody id="actions-table"></tbody></table></div></div>
+        <div class="topbar-actions">
+          <span id="connection-status" class="status-text"><i class="status-dot"></i> Проверка…</span>
+          <button id="refresh-button" class="icon-button" type="button" aria-label="Обновить" title="Обновить">↻</button>
+          <button id="pause-button" class="button danger compact" type="button">Пауза</button>
+          <button id="logout-button" class="button ghost compact" type="button">Выйти</button>
         </div>
-      </section>
+      </header>
 
-      <section id="work" class="page-section" aria-labelledby="work-title" hidden>
-        <div class="section-heading"><p class="section-kicker">WORK / HANDOFF</p><h1 id="work-title">Резервирование работы</h1><p class="section-intro">Сначала Readiness и drain, затем WorkAssignment. Программа не завершается после detach.</p></div>
-        <div class="panel narrow-panel">
-          <form id="attach-form" class="form-grid">
-            <label>HitUp account ID<input name="account_id" type="number" min="1" required placeholder="212"></label>
-            <label>Work ID<input name="work_id" type="number" min="1" required placeholder="1001"></label>
-            <label>Coexistence<select name="work_mode"><option value="exclusive">EXCLUSIVE</option><option value="passive_shared">PASSIVE_SHARED</option></select></label>
-            <button class="button primary" type="submit">Проверить и зарезервировать</button>
-          </form>
-          <p id="attach-result" class="result" role="status"></p>
-        </div>
-      </section>
+      <main class="main-content">
+        <section id="overview" class="page-section active" aria-labelledby="overview-title">
+          <div class="hero-panel">
+            <div class="hero-copy">
+              <p class="section-kicker">WARMUP / OPERATIONS</p>
+              <h1 id="overview-title">Контур в реальном времени</h1>
+              <p class="section-intro">Health, Program, Episodes, Actions и work priority — только фактическое состояние.</p>
+              <div class="hero-meta"><span class="live-indicator"><i></i> FULL LOGIC</span><span class="meta-separator">·</span><span>manual only</span></div>
+            </div>
+            <div class="execution-panel">
+              <div class="chart-heading"><span>EXECUTION PULSE</span><span id="execution-total">0</span></div>
+              <div id="execution-chart" class="execution-chart" aria-label="Episode states"></div>
+              <div id="execution-legend" class="execution-legend"></div>
+            </div>
+          </div>
+          <div id="overview-stats" class="stats-grid" aria-live="polite"></div>
+          <div class="content-split">
+            <section class="panel">
+              <div class="panel-heading"><div><p class="section-kicker">RECENT ACTIVITY</p><h2>Последние Episodes</h2></div><span class="panel-note">окно и исход</span></div>
+              <div class="table-wrap"><table><thead><tr><th>Цель</th><th>Состояние</th><th>Окно</th></tr></thead><tbody id="overview-episodes"></tbody></table></div>
+            </section>
+            <section class="panel signals-panel">
+              <div class="panel-heading"><div><p class="section-kicker">SIGNALS</p><h2>UNKNOWN / work</h2></div><span class="panel-note">не ретраим</span></div>
+              <div id="overview-work" class="metric-list"></div>
+            </section>
+          </div>
+        </section>
 
-      <section id="cohort" class="page-section" aria-labelledby="cohort-title" hidden>
-        <div class="section-heading"><p class="section-kicker">COHORT / EVIDENCE</p><h1 id="cohort-title">Эксперимент без обещаний</h1><p class="section-intro">Сравнение исходов по arms, а не доказательство снижения блокировок или внешней несвязываемости.</p></div>
-        <div id="cohort-report" class="cohort-list"></div>
-      </section>
+        <section id="accounts" class="page-section" aria-labelledby="accounts-title" hidden>
+          <div class="section-heading"><p class="section-kicker">PROGRAM / ACCOUNTS</p><h1 id="accounts-title">Аккаунты и допуск</h1><p class="section-intro">Admin session ID — сессия, не заказ. Внутренний `accounts.id` используется для warmup.</p></div>
+          <div class="panel"><div class="table-wrap"><table><thead><tr><th>ID / сессия</th><th>Health</th><th>Program</th><th>Работа</th><th>Allowlist</th><th>Действия</th></tr></thead><tbody id="accounts-table"></tbody></table></div></div>
+        </section>
 
-      <section id="search" class="page-section" aria-labelledby="search-title" hidden>
-        <div class="section-heading"><p class="section-kicker">DISCOVERY / LIVE SEARCH</p><h1 id="search-title">Поиск Telegram targets</h1><p class="section-intro">Google Custom Search + scraping + DeepSeek relevance. Результаты не добавляются автоматически.</p></div>
-        <div class="panel">
-          <form id="search-form" class="form-grid search-form">
-            <label>Интересы<input name="interests" required placeholder="python programming, science"></label>
-            <label>Лимит<select name="limit"><option>1</option><option selected>3</option><option>5</option></select></label>
-            <label>Account ID<input name="account_id" type="number" placeholder="212"></label>
-            <button class="button primary" type="submit">Найти каналы</button>
-          </form>
-          <p id="search-status" class="result" role="status"></p>
-          <div class="table-wrap"><table><thead><tr><th>Канал</th><th>Тип</th><th>Score</th><th>Почему</th></tr></thead><tbody id="search-results"></tbody></table></div>
-        </div>
-      </section>
+        <section id="targets" class="page-section" aria-labelledby="targets-title" hidden>
+          <div class="section-heading"><p class="section-kicker">TARGETS / MEMBERSHIPS</p><h1 id="targets-title">Каналы и разрешения</h1><p class="section-intro">Только фактические memberships и проверенные eligibility flags.</p></div>
+          <div class="panel"><div class="table-wrap"><table><thead><tr><th>Канал</th><th>Аккаунт</th><th>Eligibility</th><th>Membership</th><th>Обсуждение</th><th>Темы</th></tr></thead><tbody id="targets-table"></tbody></table></div></div>
+        </section>
 
-      <section id="settings" class="page-section" aria-labelledby="settings-title" hidden>
-        <div class="section-heading"><p class="section-kicker">SETTINGS / ROLLOUT</p><h1 id="settings-title">Безопасные переключатели</h1><p class="section-intro">Секреты не отображаются. Проверяется только наличие конфигурации.</p></div>
-        <div class="content-split">
-          <div class="panel"><div id="settings-flags" class="metric-list"></div></div>
-          <div class="panel"><h2>DeepSeek API key</h2><p class="section-intro">Команда спросит ключ скрытно и обновит `.env` без вывода значения.</p><pre class="command-block">read -s -p 'DeepSeek API key: ' DS_KEY
+        <section id="episodes" class="page-section" aria-labelledby="episodes-title" hidden>
+          <div class="section-heading"><p class="section-kicker">EPISODES / ACTION INTENTS</p><h1 id="episodes-title">План и фактические действия</h1><p class="section-intro">Один активный Episode на аккаунт. UNKNOWN никогда не ретраится вслепую.</p></div>
+          <div class="content-split">
+            <div class="panel"><div class="table-wrap"><table><thead><tr><th>Episode</th><th>Цель</th><th>Состояние</th><th>Причина</th></tr></thead><tbody id="episodes-table"></tbody></table></div></div>
+            <div class="panel"><div class="table-wrap"><table><thead><tr><th>Request</th><th>Class</th><th>Outcome</th><th>Task</th></tr></thead><tbody id="actions-table"></tbody></table></div></div>
+          </div>
+        </section>
+
+        <section id="work" class="page-section" aria-labelledby="work-title" hidden>
+          <div class="section-heading"><p class="section-kicker">WORK / HANDOFF</p><h1 id="work-title">Резервирование работы</h1><p class="section-intro">Сначала Readiness и drain, затем WorkAssignment. Программа не завершается после detach.</p></div>
+          <div class="panel narrow-panel">
+            <form id="attach-form" class="form-grid">
+              <label>HitUp account ID<input name="account_id" type="number" min="1" required placeholder="212"></label>
+              <label>Work ID<input name="work_id" type="number" min="1" required placeholder="1001"></label>
+              <label>Coexistence<select name="work_mode"><option value="exclusive">EXCLUSIVE</option><option value="passive_shared">PASSIVE_SHARED</option></select></label>
+              <button class="button primary" type="submit">Проверить и зарезервировать</button>
+            </form>
+            <p id="attach-result" class="result" role="status"></p>
+          </div>
+        </section>
+
+        <section id="cohort" class="page-section" aria-labelledby="cohort-title" hidden>
+          <div class="section-heading"><p class="section-kicker">COHORT / EVIDENCE</p><h1 id="cohort-title">Эксперимент без обещаний</h1><p class="section-intro">Сравнение исходов по arms, а не доказательство снижения блокировок или внешней несвязываемости.</p></div>
+          <div id="cohort-report" class="cohort-list"></div>
+        </section>
+
+        <section id="search" class="page-section" aria-labelledby="search-title" hidden>
+          <div class="section-heading"><p class="section-kicker">DISCOVERY / LIVE SEARCH</p><h1 id="search-title">Поиск Telegram targets</h1><p class="section-intro">Google Custom Search + scraping + DeepSeek relevance. Результаты не добавляются автоматически.</p></div>
+          <div class="panel">
+            <form id="search-form" class="form-grid search-form">
+              <label>Интересы<input name="interests" required placeholder="python programming, science"></label>
+              <label>Лимит<select name="limit"><option>1</option><option selected>3</option><option>5</option></select></label>
+              <label>Account ID<input name="account_id" type="number" placeholder="212"></label>
+              <button class="button primary" type="submit">Найти каналы</button>
+            </form>
+            <p id="search-status" class="result" role="status"></p>
+            <div class="table-wrap"><table><thead><tr><th>Канал</th><th>Тип</th><th>Score</th><th>Почему</th></tr></thead><tbody id="search-results"></tbody></table></div>
+          </div>
+        </section>
+
+        <section id="settings" class="page-section" aria-labelledby="settings-title" hidden>
+          <div class="section-heading"><p class="section-kicker">SETTINGS / ROLLOUT</p><h1 id="settings-title">Безопасные переключатели</h1><p class="section-intro">Секреты не отображаются. Проверяется только наличие конфигурации.</p></div>
+          <div class="content-split">
+            <div class="panel"><div id="settings-flags" class="metric-list"></div></div>
+            <div class="panel"><p class="section-kicker">CREDENTIALS</p><h2>DeepSeek API key</h2><p class="section-intro">Команда спросит ключ скрытно и обновит `.env` без вывода значения.</p><pre class="command-block">read -s -p 'DeepSeek API key: ' DS_KEY
 python3 scripts/set_deepseek_key.py "$DS_KEY"</pre><p class="security-note">После изменения ключа нужен recreate контейнера с теми же volumes и rollout flags.</p></div>
-        </div>
-      </section>
-    </main>
+          </div>
+        </section>
+      </main>
+    </div>
   </div>
 
   <dialog id="account-dialog" class="account-dialog">

@@ -47,11 +47,29 @@ function actionRow(item) {
   return `<tr><td>${text(item.request_id)}</td><td>${text(item.action_class)}</td><td class="${stateClass(item.outcome)}">${text(item.outcome)}</td><td>${text(item.ks_go_task_uuid)}</td></tr>`;
 }
 
+function renderExecutionChart(episodes) {
+  const counts = episodes.reduce((acc, item) => {
+    acc[item.state] = (acc[item.state] || 0) + 1;
+    return acc;
+  }, {});
+  const total = Object.values(counts).reduce((sum, value) => sum + value, 0) || 1;
+  const palette = {completed: "completed", noop: "noop", expired: "expired", failed: "failed", running: "running", scheduled: "scheduled"};
+  $("execution-total").textContent = `${total} episodes`;
+  $("execution-chart").innerHTML = Object.entries(counts).map(([name, count]) => {
+    const height = Math.max(8, Math.round((count / total) * 100));
+    return `<div class="chart-bar ${palette[name] || "scheduled"}" style="height:${height}%" title="${name}: ${count}"></div>`;
+  }).join("");
+  $("execution-legend").innerHTML = Object.entries(counts).map(([name, count]) => `<span class="legend-item"><i class="legend-swatch ${palette[name] || "scheduled"}"></i>${name}: ${count}</span>`).join("");
+}
+
 async function loadOverview() {
-  const [overview, episodes, actions] = await Promise.all([
-    api("/overview"), api("/episodes"), api("/actions"),
+  const [overview, episodes, actions, settings] = await Promise.all([
+    api("/overview"), api("/episodes"), api("/actions"), api("/settings"),
   ]);
   $("connection-status").textContent = overview.full_logic_enabled ? "Полная логика · healthy" : "Ограниченный режим";
+  $("pilot-mode").textContent = settings.full_logic_enabled ? "Full logic" : "Limited mode";
+  $("pilot-ids").textContent = settings.pilot_account_ids.join(", ") || "allowlist disabled";
+  renderExecutionChart(episodes);
   $("overview-stats").innerHTML = [
     stat("Programs", overview.programs), stat("Work attached", overview.attached),
     stat("UNKNOWN", overview.unknown), stat("Accounts", overview.accounts),
@@ -138,6 +156,10 @@ async function showAccount(accountId) {
 
 function routeTo(route) {
   state.route = route;
+  const labels = {overview: "Обзор", accounts: "Аккаунты", targets: "Targets", episodes: "Episodes", work: "Работа", cohort: "Cohort", settings: "Настройки", search: "Поиск"};
+  $("current-section").textContent = labels[route] || route;
+  $("sidebar").classList.remove("open");
+  $("sidebar-overlay").hidden = true;
   document.querySelectorAll(".page-section").forEach((section) => { section.hidden = section.id !== route; });
   document.querySelectorAll(".nav-link").forEach((button) => button.classList.toggle("active", button.dataset.route === route));
   const loaders = {overview: loadOverview, accounts: loadAccounts, targets: loadTargets, episodes: loadEpisodes, cohort: loadCohort, settings: loadSettings, search: () => {}};
@@ -200,6 +222,15 @@ $("accounts-table").addEventListener("click", (event) => {
 document.querySelectorAll("[data-route]").forEach((button) => button.addEventListener("click", () => routeTo(button.dataset.route)));
 $("dialog-close").addEventListener("click", () => $("account-dialog").close());
 $("account-dialog").addEventListener("click", (event) => { if (event.target === $("account-dialog")) $("account-dialog").close(); });
+$("mobile-menu-button").addEventListener("click", () => {
+  const open = !$("sidebar").classList.contains("open");
+  $("sidebar").classList.toggle("open", open);
+  $("sidebar-overlay").hidden = !open;
+});
+$("sidebar-overlay").addEventListener("click", () => {
+  $("sidebar").classList.remove("open");
+  $("sidebar-overlay").hidden = true;
+});
 
 (async function boot() {
   try { await api("/session"); showApp(); routeTo("overview"); }
