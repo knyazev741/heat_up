@@ -489,6 +489,23 @@ class WarmupWorkAssignmentRepository:
 class WarmupEpisodeRepository:
     async def create(self, episode: WarmupEpisode) -> WarmupEpisode:
         with get_db_connection() as conn:
+            active = _one(
+                conn,
+                """
+                SELECT id, data FROM warmup_episode_records
+                WHERE account_id = ? AND state IN (?, ?, ?) LIMIT 1
+                """,
+                (
+                    episode.account_id,
+                    WarmupEpisodeState.SCHEDULED.value,
+                    WarmupEpisodeState.ADMITTED.value,
+                    WarmupEpisodeState.RUNNING.value,
+                ),
+            )
+            if active:
+                existing = WarmupEpisode.model_validate_json(active["data"])
+                existing.id = active["id"]
+                return existing
             cursor = conn.execute(
                 """
                 INSERT INTO warmup_episode_records
