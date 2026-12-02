@@ -331,10 +331,12 @@ class SearchAgent:
             if not self.google_api_key or not self.google_engine_id:
                 continue
             
+            # Search Telegram targets, not generic news about Telegram.
+            google_query = q if "site:t.me" in q.lower() else f"site:t.me {q}"
             params = {
                 'key': self.google_api_key,
                 'cx': self.google_engine_id,
-                'q': q,
+                'q': google_query,
                 'num': 10  # Максимум 10 результатов за запрос
             }
             
@@ -697,7 +699,8 @@ class SearchAgent:
                         "relevance_reason": rank.get('reason', '')
                     })
             
-            logger.info(f"LLM ranked {len(ranked_chats)} chats")
+            ranked_chats = [chat for chat in ranked_chats if chat.get("relevance_score", 0) >= 0.45]
+            logger.info(f"LLM ranked {len(ranked_chats)} relevant chats")
             
             # Логируем топ-5
             for i, chat in enumerate(sorted(ranked_chats, key=lambda x: x['relevance_score'], reverse=True)[:5]):
