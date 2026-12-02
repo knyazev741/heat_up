@@ -47,6 +47,11 @@ class WarmupModelSettings(BaseSettings):
     writer_prompt_version: str = "writer-v1"
     writer_schema_version: str = "writer-schema-v1"
 
+    fallback_api_base_url: str | None = None
+    fallback_api_key: SecretStr | None = None
+    fallback_model: str = "deepseek-chat"
+    fallback_timeout_seconds: int = 20
+
     model_config = SettingsConfigDict(env_prefix="WARMUP_", env_file=".env", extra="ignore")
 
 
@@ -61,6 +66,7 @@ def model_assignment_from_env(settings: WarmupModelSettings) -> ModelAssignment:
             prompt_version=settings.planner_prompt_version,
             schema_version=settings.planner_schema_version,
             timeout_seconds=settings.planner_timeout_seconds,
+            fallback_profile_id="fallback-openai-compatible" if settings.fallback_api_base_url else None,
         ),
         writer=ModelProfile(
             profile_id="warmup-writer-v1",
@@ -71,18 +77,30 @@ def model_assignment_from_env(settings: WarmupModelSettings) -> ModelAssignment:
             prompt_version=settings.writer_prompt_version,
             schema_version=settings.writer_schema_version,
             timeout_seconds=settings.writer_timeout_seconds,
+            fallback_profile_id="fallback-openai-compatible" if settings.fallback_api_base_url else None,
         ),
     )
 
 
 class OpenAICompatibleClient:
     def __init__(
-        self, *, profile: ModelProfile, base_url: str, api_key: str, transport: httpx.AsyncBaseTransport | None = None
+        self,
+        *,
+        profile: ModelProfile,
+        base_url: str,
+        api_key: str,
+        transport: httpx.AsyncBaseTransport | None = None,
+        fallback_profile: ModelProfile | None = None,
+        fallback_base_url: str | None = None,
+        fallback_api_key: str | None = None,
     ) -> None:
         self._profile = profile
         self._base_url = base_url.rstrip("/")
         self._api_key = api_key
         self._transport = transport
+        self._fallback_profile = fallback_profile
+        self._fallback_base_url = fallback_base_url.rstrip("/") if fallback_base_url else None
+        self._fallback_api_key = fallback_api_key
 
     async def complete(self, *, messages: list[dict[str, str]], tools: list[dict] | None = None) -> dict[str, Any]:
         body: dict[str, Any] = {
@@ -92,22 +110,52 @@ class OpenAICompatibleClient:
         }
         if tools is not None:
             body["tools"] = tools
-        async with httpx.AsyncClient(
-            base_url=self._base_url,
-            headers={"Authorization": f"Bearer {self._api_key}", "Content-Type": "application/json"},
-            timeout=self._profile.timeout_seconds,
-            transport=self._transport,
-        ) as client:
-            response = await client.post("/chat/completions", json=body)
-        response.raise_for_status()
-        return response.json()
+        try:
+            async with httpx.AsyncClient(
+                base_url=self._base_url,
+                headers={"Authorization": f"Bearer {self._api_key}", "Content-Type": "application/json"},
+                timeout=self._profile.timeout_seconds,
+                transport=self._transport,
+            ) as client:
+                response = await client.post("/chat/completions", json=body)
+            response.raise_for_status()
+            return response.json()
+        except httpx.HTTPError:
+            if not self._fallback_profile or not self._fallback_base_url or not self._fallback_api_key:
+                raise
+            fallback_body = {**body, "model": self._fallback_profile.model}
+            async with httpx.AsyncClient(
+                base_url=self._fallback_base_url,
+                headers={"Authorization": f"Bearer {self._fallback_api_key}", "Content-Type": "application/json"},
+                timeout=self._fallback_profile.timeout_seconds,
+                transport=self._transport,
+            ) as client:
+                response = await client.post("/chat/completions", json=fallback_body)
+            response.raise_for_status()
+            return response.json()
 
 
 class OpenAIPlanner:
     def __init__(
-        self, *, profile: ModelProfile, base_url: str, api_key: str, transport: httpx.AsyncBaseTransport | None = None
+        self,
+        *,
+        profile: ModelProfile,
+        base_url: str,
+        api_key: str,
+        transport: httpx.AsyncBaseTransport | None = None,
+        fallback_profile: ModelProfile | None = None,
+        fallback_base_url: str | None = None,
+        fallback_api_key: str | None = None,
     ) -> None:
-        self._client = OpenAICompatibleClient(profile=profile, base_url=base_url, api_key=api_key, transport=transport)
+        self._client = OpenAICompatibleClient(
+            profile=profile,
+            base_url=base_url,
+            api_key=api_key,
+            transport=transport,
+            fallback_profile=fallback_profile,
+            fallback_base_url=fallback_base_url,
+            fallback_api_key=fallback_api_key,
+        )
 
     async def choose_goal(self, *, snapshot: dict[str, Any], allowed_goals: list[str]) -> str | None:
         if not allowed_goals:
@@ -130,9 +178,25 @@ class OpenAIPlanner:
 
 class OpenAIWriter:
     def __init__(
-        self, *, profile: ModelProfile, base_url: str, api_key: str, transport: httpx.AsyncBaseTransport | None = None
+        self,
+        *,
+        profile: ModelProfile,
+        base_url: str,
+        api_key: str,
+        transport: httpx.AsyncBaseTransport | None = None,
+        fallback_profile: ModelProfile | None = None,
+        fallback_base_url: str | None = None,
+        fallback_api_key: str | None = None,
     ) -> None:
-        self._client = OpenAICompatibleClient(profile=profile, base_url=base_url, api_key=api_key, transport=transport)
+        self._client = OpenAICompatibleClient(
+            profile=profile,
+            base_url=base_url,
+            api_key=api_key,
+            transport=transport,
+            fallback_profile=fallback_profile,
+            fallback_base_url=fallback_base_url,
+            fallback_api_key=fallback_api_key,
+        )
 
     async def write(self, request: WritingRequest) -> str | None:
         messages = [
