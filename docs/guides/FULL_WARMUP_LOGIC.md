@@ -2,7 +2,7 @@
 
 ## Статус
 
-HitUp `main` содержит полный контур утверждённой логики в `warmup_runtime.py`, `warmup_sqlite.py` и approved domain modules. Production image — `heat_up:f449621` с новой domain-only админкой и OpenAI-compatible fallback.
+HitUp `main` содержит полный контур утверждённой логики в `warmup_runtime.py`, `warmup_sqlite.py` и approved domain modules. Production image — `heat_up:092ec61` с новой современной domain-only админкой и OpenAI-compatible fallback.
 
 Это реализация логики, а не доказательство эффективности или внешней несвязываемости аккаунтов.
 
@@ -53,7 +53,7 @@ WARMUP_ORDER_COEXISTENCE=exclusive
 - Production read cycle: `evaluate_target → completed`, Action `succeeded`.
 - Production writer: `stale_context_after_writer` при появлении нового поста во время генерации. Это корректный NOOP, а не отправка устаревшего контекста.
 - Live `search_agent`: тематические Python/Telegram каналы с реальными usernames и score. Через dashboard UI найдены `@pythonlib`, `@anothertechrock`, `@skachac`.
-- Dashboard login, все разделы и мобильный layout на 390px проверены через Playwright; overflow отсутствует.
+- Dashboard login, все разделы и мобильный layout на 390px проверены через Playwright; overflow отсутствует. Новая версия включает sidebar, execution pulse, hero metrics и mobile drawer.
 - Active Episode uniqueness, Handoff drain, one-shot comment, UNKNOWN recovery и CAS проверены на реальном SQLite.
 
 ## Dashboard
