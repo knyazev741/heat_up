@@ -78,32 +78,13 @@ class PlanWarmupEpisodeUseCase:
         if self._experiment is not None:
             arm = await self._experiment.arm_for(account_id=account_id, behavior_id=program.behavior_id)
             if arm == WarmupExperimentArm.CONTROL:
-                return self._noop_episode(program, goal, planned_start, planned_end, "experiment_control")
+                return await self._noop_episode(program, goal, planned_start, planned_end, "experiment_control")
             if program.work_mode == WorkMode.PASSIVE_SHARED and arm != WarmupExperimentArm.SHARED_EXPERIMENT:
-                return self._noop_episode(program, goal, planned_start, planned_end, "experiment_shared_not_allowed")
+                return await self._noop_episode(program, goal, planned_start, planned_end, "experiment_shared_not_allowed")
             if goal in _PUBLIC_GOALS and not WarmupExperimentPolicy.permits(arm, shared=False, public=True):
-                return self._noop_episode(program, goal, planned_start, planned_end, "experiment_arm_blocked")
+                return await self._noop_episode(program, goal, planned_start, planned_end, "experiment_arm_blocked")
         if program.state.value == "attached" and program.work_mode == WorkMode.EXCLUSIVE:
-            now = datetime.now(UTC)
-            return WarmupEpisode(
-                episode_uuid=operation_id or str(uuid.uuid4()),
-                account_id=account_id,
-                program_revision=program.program_revision,
-                work_fence=program.work_fence,
-                work_id=program.work_id,
-                origin=WarmupActionOrigin.WARMUP,
-                coexistence_policy=WorkMode.EXCLUSIVE,
-                policy_version=1,
-                behavior_profile_version=1,
-                target=target or {},
-                planned_start=planned_start,
-                planned_end=planned_end,
-                goal=goal,
-                state=WarmupEpisodeState.NOOP,
-                reason="work_exclusive",
-                created_at=now,
-                updated_at=now,
-            )
+            return await self._noop_episode(program, goal, planned_start, planned_end, "work_exclusive")
         origin = (
             WarmupActionOrigin.WARMUP_SHARED
             if program.work_mode == WorkMode.PASSIVE_SHARED
@@ -135,7 +116,7 @@ class PlanWarmupEpisodeUseCase:
         async with unit_of_work():
             return await self._episodes.create(episode)
 
-    def _noop_episode(
+    async def _noop_episode(
         self,
         program: WarmupProgram,
         goal: str,
@@ -162,6 +143,8 @@ class PlanWarmupEpisodeUseCase:
             created_at=now,
             updated_at=now,
         )
+        async with unit_of_work():
+            return await self._episodes.create(episode)
 
 
 class AdmitWarmupActionUseCase:
