@@ -2,7 +2,7 @@
 
 ## Статус
 
-HitUp `main` содержит полный контур утверждённой логики в `warmup_runtime.py`, `warmup_sqlite.py` и approved domain modules. Production image — `heat_up:36507de` плюс последующие schema/backfill fixes.
+HitUp `main` содержит полный контур утверждённой логики в `warmup_runtime.py`, `warmup_sqlite.py` и approved domain modules. Production image — `heat_up:f449621` с новой domain-only админкой и OpenAI-compatible fallback.
 
 Это реализация логики, а не доказательство эффективности или внешней несвязываемости аккаунтов.
 
@@ -48,11 +48,43 @@ WARMUP_ORDER_COEXISTENCE=exclusive
 
 ## Фактические проверки
 
-- **147/147 offline tests** в последнем полном наборе.
+- **153/153 offline tests** в полном наборе, включая domain dashboard и fallback.
 - **49/49 MBT traces** через реальные domain services.
 - Production read cycle: `evaluate_target → completed`, Action `succeeded`.
 - Production writer: `stale_context_after_writer` при появлении нового поста во время генерации. Это корректный NOOP, а не отправка устаревшего контекста.
+- Live `search_agent`: тематические Python/Telegram каналы с реальными usernames и score. Через dashboard UI найдены `@pythonlib`, `@anothertechrock`, `@skachac`.
+- Dashboard login, все разделы и мобильный layout на 390px проверены через Playwright; overflow отсутствует.
 - Active Episode uniqueness, Handoff drain, one-shot comment, UNKNOWN recovery и CAS проверены на реальном SQLite.
+
+## Dashboard
+
+Новая админка только для текущей логики:
+
+```text
+http://116.203.112.192:8080/dashboard/
+```
+
+Разделы: Overview, Accounts, Targets, Episodes, Work, Cohort, Search, Settings. Legacy NiceGUI routes не используются.
+
+До публичного доступа задайте `DASHBOARD_PASSWORD_HASH` и `DASHBOARD_SECRET`: при пустом hash действует пароль `admin`.
+
+DeepSeek official primary; fallback задаётся отдельно:
+
+```env
+WARMUP_FALLBACK_API_BASE_URL=https://fallback.example.com
+WARMUP_FALLBACK_API_KEY=replace_me
+WARMUP_FALLBACK_MODEL=deepseek-chat
+```
+
+Безопасная установка DeepSeek key на хосте:
+
+```bash
+read -s -p 'DeepSeek API key: ' DS_KEY
+python3 /root/heat_up/scripts/set_deepseek_key.py "$DS_KEY"
+unset DS_KEY
+```
+
+После смены `.env` пересоздайте контейнер с теми же volumes и rollout flags, а не только `docker restart`.
 
 ## Ручной запуск
 
