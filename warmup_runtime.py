@@ -766,7 +766,7 @@ class FullWarmupRuntime:
             return fresh
         messages = self.read_executor._parse_chat_messages(history.get("result", history))
         if messages:
-            latest = messages[0]
+            latest = max(messages, key=lambda item: item.get("id") or 0)
             fresh.update({
                 "message_id": latest.get("id"),
                 "text": latest.get("text", ""),
