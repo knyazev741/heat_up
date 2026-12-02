@@ -53,6 +53,8 @@ from ks_dispatcher.warmup.coordinator import WorkAdmissionError, WorkPermit
 from work_coordinator_durable import DurableAccountWorkCoordinator
 from ks_core.schema.warmup import (
     ScenarioMode,
+    ModelProfile,
+    ModelRole,
     WarmupActionClass,
     WarmupActionOrigin,
     WarmupActionOutcome,
@@ -135,6 +137,21 @@ class FullWarmupRuntime:
             writer_api_key=settings.deepseek_api_key,
         )
 
+    def _fallback_profile(self, role: ModelRole) -> ModelProfile | None:
+        model_settings = self._model_settings()
+        if not model_settings.fallback_api_base_url or not model_settings.fallback_api_key:
+            return None
+        return ModelProfile(
+            profile_id=f"fallback-{role.value}-v1",
+            role=role,
+            provider="openai-compatible-fallback",
+            model=model_settings.fallback_model,
+            options={"temperature": 0.2 if role == ModelRole.PLANNER else 0.8},
+            prompt_version=f"{role.value}-fallback-v1",
+            schema_version=f"{role.value}-fallback-schema-v1",
+            timeout_seconds=model_settings.fallback_timeout_seconds,
+        )
+
     def _planner_client(self) -> OpenAIPlanner:
         if self._planner is None:
             profile = model_assignment_from_env(self._model_settings()).planner
@@ -142,6 +159,9 @@ class FullWarmupRuntime:
                 profile=profile,
                 base_url=settings.planner_api_base_url if hasattr(settings, "planner_api_base_url") else "https://api.deepseek.com",
                 api_key=settings.deepseek_api_key,
+                fallback_profile=self._fallback_profile(ModelRole.PLANNER),
+                fallback_base_url=self._model_settings().fallback_api_base_url,
+                fallback_api_key=self._model_settings().fallback_api_key.get_secret_value() if self._model_settings().fallback_api_key else None,
             )
         return self._planner
 
@@ -152,6 +172,9 @@ class FullWarmupRuntime:
                 profile=profile,
                 base_url=settings.writer_api_base_url if hasattr(settings, "writer_api_base_url") else "https://api.deepseek.com",
                 api_key=settings.deepseek_api_key,
+                fallback_profile=self._fallback_profile(ModelRole.WRITER),
+                fallback_base_url=self._model_settings().fallback_api_base_url,
+                fallback_api_key=self._model_settings().fallback_api_key.get_secret_value() if self._model_settings().fallback_api_key else None,
             )
         return self._writer
 
