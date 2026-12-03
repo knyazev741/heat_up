@@ -184,3 +184,35 @@ async def test_full_runtime_unknown_is_not_retried_and_reconciles_by_id(sqlite_d
     )
     with sqlite_db.get_db_connection() as conn:
         assert conn.execute("SELECT outcome FROM warmup_action_records WHERE request_id = ?", (request_id,)).fetchone()[0] == "reconciled_success"
+
+
+@pytest.mark.asyncio
+async def test_warmup_only_rejects_reserved_accounts(sqlite_db, monkeypatch) -> None:
+    runtime = _runtime()
+    monkeypatch.setattr(settings, "warmup_only_enroll", True)
+    monkeypatch.setattr(
+        runtime_module,
+        "verify_account_status_via_api",
+        AsyncMock(return_value={"passive_only": False, "reserved_for": 1001, "status": 0}),
+    )
+    await _target(42)
+    await runtime.warmup_account(42)
+    with sqlite_db.get_db_connection() as conn:
+        assert conn.execute("SELECT COUNT(*) FROM warmup_episode_records").fetchone()[0] == 0
+
+
+@pytest.mark.asyncio
+async def test_warmup_only_allows_unreserved_healthy_account(sqlite_db, monkeypatch) -> None:
+    runtime = _runtime()
+    monkeypatch.setattr(settings, "warmup_only_enroll", True)
+    monkeypatch.setattr(
+        runtime_module,
+        "verify_account_status_via_api",
+        AsyncMock(return_value={"passive_only": False, "reserved_for": None, "status": 0}),
+    )
+    await _target(42)
+    await runtime.warmup_account(42)
+    await runtime._plan_next(account_id=42, now=datetime.now(UTC))
+    await runtime.run_due(account_id=42, now=datetime.now(UTC) + timedelta(minutes=1))
+    with sqlite_db.get_db_connection() as conn:
+        assert conn.execute("SELECT outcome FROM warmup_action_records").fetchone()[0] == "succeeded"

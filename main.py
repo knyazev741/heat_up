@@ -630,6 +630,13 @@ async def add_account_endpoint(
                 try:
                     session_data = await admin_client.get_session_by_id(session_id_int)
                     if session_data:
+                        if settings.warmup_only_enroll and (
+                            session_data.get("reserved_for") is not None or session_data.get("status") != 0
+                        ):
+                            raise HTTPException(
+                                status_code=409,
+                                detail="Warmup-only enrollment rejects reserved or working sessions",
+                            )
                         country_from_api = session_data.get('country')
                         if country_from_api:
                             country_from_api = normalize_country_name(country_from_api)

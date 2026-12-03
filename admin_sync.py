@@ -412,13 +412,20 @@ async def verify_account_status_via_api(session_id: str) -> Optional[Dict[str, A
             "status": status,
             "passive_only": True,
             "work_id": int(session.get("reserved_for") or session["id"]),
+            "reserved_for": session.get("reserved_for"),
         }
         _status_cache[session_id] = (result, now)
         return result
 
     # Account is OK
-    _status_cache[session_id] = (None, now)
-    return None
+    result = {
+        "reason": None,
+        "passive_only": False,
+        "reserved_for": session.get("reserved_for"),
+        "status": 0,
+    }
+    _status_cache[session_id] = (result, now)
+    return result
 
 
 def _update_local_status(session_id: str, is_deleted: bool = False, is_frozen: bool = False):
