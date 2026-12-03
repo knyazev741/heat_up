@@ -28,6 +28,7 @@ class Settings(BaseSettings):
     warmup_group_chats_enabled: bool = False
     warmup_real_chat_participation_enabled: bool = False
     warmup_full_logic_enabled: bool = False
+    warmup_only_enroll: bool = False
     warmup_passive_enabled: bool = False
     warmup_community_enabled: bool = False
     warmup_passive_shared_enabled: bool = False

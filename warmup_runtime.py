@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+import logging
 import secrets
 import uuid
 from datetime import UTC, datetime, timedelta
@@ -73,6 +74,9 @@ from ks_core.warmup.models import (
 )
 from ks_core.warmup.scenarios import ScenarioDefinition, ScenarioRegistry
 from telegram_client import TelegramAPIClient
+
+logger = logging.getLogger(__name__)
+
 from writing_policy import validate_writer_text
 from warmup_sqlite import (
     WarmupActionRepository,
@@ -311,7 +315,12 @@ class FullWarmupRuntime:
             program.evidence_fresh = False
             await self.programs.save(program, expected_state_version=program.state_version)
             return
-        if api_problem and not api_problem.get("passive_only"):
+        if settings.warmup_only_enroll and api_problem and (
+            api_problem.get("reserved_for") is not None or api_problem.get("status") not in (None, 0)
+        ):
+            logger.info(f"Skipping account {account_id}: warmup-only enrollment rejects work/reservation")
+            return
+        if api_problem and api_problem.get("reason") and not api_problem.get("passive_only"):
             await WarmupIncidentService(
                 programs=self.programs,
                 domain=self.domain,
