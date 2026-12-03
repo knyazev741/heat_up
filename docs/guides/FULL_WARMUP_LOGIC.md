@@ -2,7 +2,7 @@
 
 ## Статус
 
-HitUp `main` содержит полный контур утверждённой логики в `warmup_runtime.py`, `warmup_sqlite.py` и approved domain modules. Production image — `heat_up:092ec61` с новой современной domain-only админкой и OpenAI-compatible fallback.
+HitUp `main` содержит полный контур утверждённой логики в `warmup_runtime.py`, `warmup_sqlite.py` и approved domain modules. Production image — `heat_up:2c7a5b9` с новой современной domain-only админкой, OpenAI-compatible fallback и `WARMUP_ONLY_ENROLL` guard.
 
 Это реализация логики, а не доказательство эффективности или внешней несвязываемости аккаунтов.
 
@@ -48,7 +48,7 @@ WARMUP_ORDER_COEXISTENCE=exclusive
 
 ## Фактические проверки
 
-- **153/153 offline tests** в полном наборе, включая domain dashboard и fallback.
+- **155/155 offline tests** в полном наборе, включая domain dashboard, fallback и warmup-only enrollment.
 - **49/49 MBT traces** через реальные domain services.
 - Production read cycle: `evaluate_target → completed`, Action `succeeded`.
 - Production writer: `stale_context_after_writer` при появлении нового поста во время генерации. Это корректный NOOP, а не отправка устаревшего контекста.
@@ -85,6 +85,18 @@ unset DS_KEY
 ```
 
 После смены `.env` пересоздайте контейнер с теми же volumes и rollout flags, а не только `docker restart`.
+
+## API keys и warmup-only импорт
+
+`DEEPSEEK_API_KEY` — официальный DeepSeek primary. Для fallback дополнительно задайте `WARMUP_FALLBACK_API_BASE_URL`, `WARMUP_FALLBACK_API_KEY` и при необходимости `WARMUP_FALLBACK_MODEL`. Fallback необязателен.
+
+При импорте аккаунтов из KS GO оставляйте `reserved_for = null` и `status = 0` в Admin. Не назначайте аккаунт в заказ. Для строгого режима включите:
+
+```env
+WARMUP_ONLY_ENROLL=true
+```
+
+Тогда reserved или работающие сессии отклоняются при enroll и warmup cycle. При `false` сохраняется обычное поведение: `EXCLUSIVE` не смешивает работу и прогрев, но само назначение в заказ не блокируется внешним Admin.
 
 ## Ручной запуск
 
