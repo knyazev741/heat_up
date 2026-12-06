@@ -61,7 +61,7 @@ WARMUP_ORDER_COEXISTENCE=exclusive
 Новая админка только для текущей логики:
 
 ```text
-http://116.203.112.192:8080/dashboard/
+https://heatup.knyazservice.com/dashboard/
 ```
 
 Разделы: Overview, Accounts, Targets, Episodes, Work, Cohort, Search, Settings. Legacy NiceGUI routes не используются.
