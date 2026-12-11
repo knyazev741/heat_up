@@ -1,0 +1,151 @@
+"""Thin KS GO HTTP client: accounts, dialogs and task-based Telegram actions.
+
+KS GO executes Telegram operations; HitUp only submits task commands and reads
+their persisted results. The API key is never logged.
+"""
+
+from __future__ import annotations
+
+import asyncio
+import logging
+import os
+from typing import Any
+
+import httpx
+
+logger = logging.getLogger(__name__)
+
+TERMINAL_FAILURES = {"FAILED", "CANCELLED", "TIMEOUT"}
+
+
+class KsGoError(RuntimeError):
+    pass
+
+
+class KsGoClient:
+    def __init__(
+        self,
+        base_url: str | None = None,
+        api_key: str | None = None,
+        timeout: float = 30.0,
+    ) -> None:
+        self._base_url = (base_url or os.getenv("KS_GO_BASE_URL", "")).rstrip("/")
+        self._api_key = api_key or os.getenv("KS_GO_API_KEY", "")
+        if not self._base_url or not self._api_key:
+            raise KsGoError("KS_GO_BASE_URL and KS_GO_API_KEY are required")
+        self._client = httpx.AsyncClient(
+            base_url=self._base_url,
+            headers={"Api-Key": self._api_key, "Content-Type": "application/json"},
+            timeout=timeout,
+        )
+
+    async def close(self) -> None:
+        await self._client.aclose()
+
+    async def __aenter__(self) -> "KsGoClient":
+        return self
+
+    async def __aexit__(self, *_exc: object) -> None:
+        await self.close()
+
+    async def get_account(self, account_id: int) -> dict[str, Any] | None:
+        response = await self._client.get(f"/api/accounts/{account_id}")
+        if response.status_code == 404:
+            return None
+        if response.status_code >= 400:
+            raise KsGoError(f"task_create_{response.status_code}:{response.text[:300]}")
+        return response.json()
+
+    async def list_dialogs(self, account_id: int) -> list[dict[str, Any]]:
+        response = await self._client.get(f"/api/accounts/{account_id}/dialogs/")
+        if response.status_code == 404:
+            return []
+        response.raise_for_status()
+        return list(response.json().get("dialogs") or [])
+
+    async def create_task(
+        self,
+        account_id: int,
+        method: str,
+        payload: dict[str, Any],
+        *,
+        deadline_secs: int = 90,
+        priority: str = "normal",
+    ) -> dict[str, Any]:
+        response = await self._client.post(
+            "/api/tasks/",
+            json={
+                "account_id": account_id,
+                "task": {"method": method, "payload": payload},
+                "deadline_secs": deadline_secs,
+                "priority": priority,
+            },
+        )
+        response.raise_for_status()
+        return response.json()
+
+    async def get_task(self, task_id: str) -> dict[str, Any]:
+        response = await self._client.get(f"/api/tasks/{task_id}")
+        response.raise_for_status()
+        return response.json()
+
+    async def wait_task(self, task_id: str, *, timeout: float = 120.0, poll: float = 1.0) -> dict[str, Any]:
+        loop = asyncio.get_running_loop()
+        start = loop.time()
+        while loop.time() - start < timeout:
+            task = await self.get_task(task_id)
+            status = str(task.get("status", "")).upper()
+            if status == "COMPLETED":
+                return task
+            if status in TERMINAL_FAILURES:
+                raise KsGoError(f"task_{status.lower()}")
+            await asyncio.sleep(poll)
+        raise KsGoError("task_timeout")
+
+    async def run_task(
+        self,
+        account_id: int,
+        method: str,
+        payload: dict[str, Any],
+        *,
+        deadline_secs: int = 90,
+        timeout: float = 120.0,
+    ) -> dict[str, Any]:
+        created = await self.create_task(
+            account_id,
+            method,
+            payload,
+            deadline_secs=deadline_secs,
+        )
+        task_id = str(created.get("id") or "")
+        if not task_id:
+            raise KsGoError("task_id_missing")
+        return await self.wait_task(task_id, timeout=timeout)
+
+    async def get_chat_history(
+        self,
+        account_id: int,
+        username: str,
+        *,
+        limit: int = 10,
+    ) -> list[dict[str, Any]]:
+        task = await self.run_task(
+            account_id,
+            "getChatHistory",
+            {"limit": limit, "target": {"domain": username.lstrip("@")}},
+        )
+        result = task.get("result") or {}
+        return list(result.get("messages") or [])
+
+    async def read_history(
+        self,
+        account_id: int,
+        username: str,
+        max_id: int,
+    ) -> dict[str, Any]:
+        task = await self.run_task(
+            account_id,
+            "readHistory",
+            {"max_id": max_id, "target": {"domain": username.lstrip("@")}},
+        )
+        return task.get("result") or {}

@@ -73,6 +73,8 @@ from ks_core.warmup.models import (
     model_assignment_from_env,
 )
 from ks_core.warmup.scenarios import ScenarioDefinition, ScenarioRegistry
+import ks_go_executor
+from ks_go_client import KsGoClient, KsGoError
 from telegram_client import TelegramAPIClient
 
 logger = logging.getLogger(__name__)
@@ -309,7 +311,10 @@ class FullWarmupRuntime:
         if account is None:
             return
         program = await self._ensure_program(account_id)
-        api_problem = await verify_account_status_via_api(account["session_id"])
+        if (account.get("provider") or "").lower() == "ks_go":
+            api_problem = await self._ks_go_status(account)
+        else:
+            api_problem = await verify_account_status_via_api(account["session_id"])
         if api_problem and api_problem.get("degraded"):
             program.health = WarmupHealth.DEGRADED
             program.evidence_fresh = False
@@ -354,6 +359,37 @@ class FullWarmupRuntime:
             return
         await self._plan_next(account_id=account_id, now=now)
         await self.run_due(account_id=account_id, now=now)
+
+    @staticmethod
+    async def _ks_go_status(account: dict[str, Any]) -> dict[str, Any] | None:
+        try:
+            async with KsGoClient() as client:
+                data = await client.get_account(int(account["session_id"]))
+        except (KsGoError, ValueError):
+            return {"reason": "ks_go_unavailable", "degraded": True, "status": None}
+        if data is None:
+            return {"reason": "ks_go_account_not_found", "deleted": True, "status": None}
+        if data.get("deleted_at"):
+            return {"reason": "ks_go_deleted", "deleted": True, "status": None}
+        if data.get("frozen"):
+            return {"reason": "ks_go_frozen", "frozen": True, "status": None}
+        spamblock = data.get("spamblock_type")
+        if spamblock and spamblock != "none":
+            return {"reason": f"ks_go_spamblock:{spamblock}", "status": None}
+        status = str(data.get("status") or "").lower()
+        if status not in {"active", "accountstatus.active"}:
+            return {"reason": f"ks_go_status:{status}", "status": None}
+        return {"reason": None, "passive_only": False, "reserved_for": None, "status": 0}
+
+    async def _scenario_mode(self, account_id: int) -> ScenarioMode:
+        program = await self.programs.get_by_account_id(account_id)
+        if program is not None and program.work_mode == WorkMode.PASSIVE_SHARED:
+            return ScenarioMode.PASSIVE_SHARED
+        if not settings.warmup_passive_enabled:
+            return ScenarioMode.COMMUNITY
+        targets = await self.targets.list_eligible(account_id=account_id)
+        joined = [t for t in targets if t.membership == "joined"]
+        return ScenarioMode.PASSIVE if len(joined) < 2 else ScenarioMode.COMMUNITY
 
     async def _plan_next(self, *, account_id: int, now: datetime) -> None:
         program = await self.programs.get_or_raise(account_id)
@@ -405,6 +441,7 @@ class FullWarmupRuntime:
             expected_work_fence=program.work_fence,
             target=target,
             operation_id=str(uuid.uuid5(uuid.NAMESPACE_URL, f"{behavior.behavior_id}:{epoch}")),
+            mode_override=await self._scenario_mode(account_id),
         )
 
     async def _plan_episode_or_noop(self, **kwargs):
@@ -466,7 +503,10 @@ class FullWarmupRuntime:
         episode.state = WarmupEpisodeState.RUNNING
         episode.updated_at = now
         episode = await self.episodes.transition(episode, expected_state=previous_state)
-        if episode.coexistence_policy == WorkMode.PASSIVE_SHARED:
+        stored_mode = (episode.target or {}).get("_scenario_mode")
+        if stored_mode:
+            mode = ScenarioMode(stored_mode)
+        elif episode.coexistence_policy == WorkMode.PASSIVE_SHARED:
             mode = ScenarioMode.PASSIVE_SHARED
         elif settings.warmup_community_enabled:
             mode = ScenarioMode.COMMUNITY
@@ -784,6 +824,24 @@ class FullWarmupRuntime:
         account = get_account_by_id(account_id)
         if account is None:
             return fresh
+        if (account.get("provider") or "").lower() == "ks_go":
+            try:
+                async with KsGoClient() as client:
+                    messages = await client.get_chat_history(
+                        int(account["session_id"]), fresh["username"], limit=1
+                    )
+            except KsGoError:
+                return fresh
+            if messages:
+                latest = max(messages, key=lambda item: item.get("id") or 0)
+                fresh.update(
+                    {
+                        "message_id": latest.get("id"),
+                        "text": str(latest.get("text") or latest.get("message") or "")[:280],
+                        "date": latest.get("date"),
+                    }
+                )
+            return fresh
         peer = await self.telegram.resolve_peer(account["session_id"], fresh["username"])
         dialog = await self.telegram.get_peer_dialog(account["session_id"], peer)
         dialog_data = dialog.get("dialog", dialog)
@@ -824,6 +882,27 @@ class FullWarmupRuntime:
             return {"error": "account_not_found"}
         session_id = account["session_id"]
         username = target.get("username")
+        if (account.get("provider") or "").lower() == "ks_go":
+            mapping = {
+                WarmupActionClass.BG_READ: "read_messages",
+                WarmupActionClass.BG_READ_MARK: "read_messages",
+                WarmupActionClass.BG_JOIN: "join_channel",
+                WarmupActionClass.BG_LEAVE: "leave_channel",
+                WarmupActionClass.BG_REACTION: "send_reaction",
+                WarmupActionClass.BG_POST_COMMENT: "send_comment",
+                WarmupActionClass.BG_FREE_CHAT: "send_message",
+                WarmupActionClass.BG_DIALOG_TURN: "dialog_turn",
+            }
+            mapped = mapping.get(action_class)
+            if mapped is None:
+                return {"error": "unsupported_action_class", "error_type": "UNSUPPORTED"}
+            return await ks_go_executor.execute(
+                mapped,
+                account_id=int(session_id),
+                username=username,
+                target=target,
+                text=text,
+            )
         if action_class == WarmupActionClass.BG_READ:
             if not username:
                 return {"error": "target_username_required"}
