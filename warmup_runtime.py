@@ -807,6 +807,19 @@ class FullWarmupRuntime:
             result=result,
             task_error=result if result.get("error") else None,
         )
+        if outcome != WarmupActionOutcome.SUCCEEDED and definition.action_class == WarmupActionClass.BG_JOIN and target.get("target_id"):
+            try:
+                rejected = await self.targets.get_by_peer(
+                    account_id=episode.account_id,
+                    peer_type=target.get("peer_type", "channel"),
+                    peer_id=int(target["peer_id"]),
+                )
+                rejected.status = "REJECTED"
+                rejected.updated_at = datetime.now(UTC)
+                await self.targets.upsert(rejected)
+            except Exception:
+                logger.warning("failed to mark rejected target for %s", episode.account_id)
+
         if outcome == WarmupActionOutcome.SUCCEEDED:
             if definition.action_class == WarmupActionClass.BG_JOIN and target.get("target_id"):
                 joined_target = await self.targets.get_by_peer(
@@ -823,18 +836,6 @@ class FullWarmupRuntime:
                     joined_target.username,
                     episode.account_id,
                 )
-            if definition.action_class == WarmupActionClass.BG_JOIN and target.get("target_id"):
-                try:
-                    rejected = await self.targets.get_by_peer(
-                        account_id=episode.account_id,
-                        peer_type=target.get("peer_type", "channel"),
-                        peer_id=int(target["peer_id"]),
-                    )
-                    rejected.status = "REJECTED"
-                    rejected.updated_at = datetime.now(UTC)
-                    await self.targets.upsert(rejected)
-                except Exception:
-                    logger.warning("failed to mark rejected target for %s", episode.account_id)
             if definition.action_class == WarmupActionClass.BG_READ and target.get("target_id"):
                 await RecordWarmupTargetObservationUseCase(observations=self.observations).execute(
                     account_id=episode.account_id,
