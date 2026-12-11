@@ -523,11 +523,12 @@ class FullWarmupRuntime:
             )
             return
 
+        planned_start = now if goal in {"join_target", "leave_target"} else behavior.not_before
         await self._plan_episode_or_noop(
             account_id=account_id,
             goal=goal,
-            planned_start=behavior.not_before,
-            planned_end=behavior.not_before + timedelta(minutes=30),
+            planned_start=planned_start,
+            planned_end=planned_start + timedelta(minutes=30),
             expected_work_fence=program.work_fence,
             target=target,
             operation_id=str(uuid.uuid5(uuid.NAMESPACE_URL, f"{behavior.behavior_id}:{epoch}")),
