@@ -56,6 +56,7 @@ class PlanWarmupEpisodeUseCase:
         expected_work_fence: int,
         target: dict | None = None,
         operation_id: str | None = None,
+        mode_override: ScenarioMode | None = None,
     ) -> WarmupEpisode:
         if planned_end <= planned_start:
             raise WarmupUseCaseError("invalid_episode_window", account_id=account_id)
@@ -91,7 +92,11 @@ class PlanWarmupEpisodeUseCase:
             else WarmupActionOrigin.WARMUP
         )
         coexistence = program.work_mode if program.work_mode != WorkMode.NO_WORK else WorkMode.EXCLUSIVE
-        mode = ScenarioMode.PASSIVE_SHARED if program.work_mode == WorkMode.PASSIVE_SHARED else ScenarioMode.COMMUNITY
+        mode = mode_override or (
+            ScenarioMode.PASSIVE_SHARED
+            if program.work_mode == WorkMode.PASSIVE_SHARED
+            else ScenarioMode.COMMUNITY
+        )
         if self._scenarios.resolve(goal, mode) is None:
             raise WarmupUseCaseError("scenario_not_allowed", account_id=account_id, goal=goal, mode=mode.value)
         now = datetime.now(UTC)
@@ -105,7 +110,7 @@ class PlanWarmupEpisodeUseCase:
             coexistence_policy=coexistence,
             policy_version=1,
             behavior_profile_version=1,
-            target=target or {},
+            target={**(target or {}), "_scenario_mode": mode.value},
             planned_start=planned_start,
             planned_end=planned_end,
             goal=goal,
