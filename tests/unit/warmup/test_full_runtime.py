@@ -216,3 +216,31 @@ async def test_warmup_only_allows_unreserved_healthy_account(sqlite_db, monkeypa
     await runtime.run_due(account_id=42, now=datetime.now(UTC) + timedelta(minutes=1))
     with sqlite_db.get_db_connection() as conn:
         assert conn.execute("SELECT outcome FROM warmup_action_records").fetchone()[0] == "succeeded"
+
+
+@pytest.mark.asyncio
+async def test_fresh_account_discovers_targets_and_joins(sqlite_db, monkeypatch) -> None:
+    runtime = _runtime()
+    monkeypatch.setattr(settings, "warmup_passive_enabled", True)
+    monkeypatch.setattr(
+        runtime_module,
+        "verify_account_status_via_api",
+        AsyncMock(return_value=None),
+    )
+    search = AsyncMock(
+        return_value=[{"chat_username": "@learn_python", "chat_title": "Python", "chat_type": "channel"}]
+    )
+    monkeypatch.setattr("search_agent.SearchAgent.find_relevant_chats", search)
+    runtime.telegram.join_chat = AsyncMock(return_value={"success": True})
+    runtime._execute_action = AsyncMock(
+        return_value={"status": "completed", "joined": True, "already_member": False}
+    )
+
+    await runtime.warmup_account(42)
+
+    search.assert_awaited_once()
+    with sqlite_db.get_db_connection() as conn:
+        targets = conn.execute("SELECT username, membership FROM warmup_targets").fetchall()
+        episodes = conn.execute("SELECT state, json_extract(data, '$.goal') FROM warmup_episode_records").fetchall()
+    assert targets and targets[0]["username"] == "@learn_python"
+    assert any(row[1] == "join_target" for row in episodes)
