@@ -434,9 +434,9 @@ def _update_local_status(session_id: str, is_deleted: bool = False, is_frozen: b
         with get_db_connection() as conn:
             cursor = conn.cursor()
             if is_deleted:
-                cursor.execute("UPDATE accounts SET is_deleted = 1 WHERE session_id = ?", (session_id,))
+                cursor.execute("UPDATE accounts SET is_deleted = 1 WHERE session_id = ? AND (provider IS NULL OR provider != 'ks_go')", (session_id,))
             if is_frozen:
-                cursor.execute("UPDATE accounts SET is_frozen = 1 WHERE session_id = ?", (session_id,))
+                cursor.execute("UPDATE accounts SET is_frozen = 1 WHERE session_id = ? AND (provider IS NULL OR provider != 'ks_go')", (session_id,))
             conn.commit()
     except Exception as e:
         logger.error(f"Error updating local status for {session_id}: {e}")
