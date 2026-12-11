@@ -391,14 +391,71 @@ class FullWarmupRuntime:
         joined = [t for t in targets if t.membership == "joined"]
         return ScenarioMode.PASSIVE if len(joined) < 2 else ScenarioMode.COMMUNITY
 
+    async def _ensure_targets(self, account_id: int, program) -> list:
+        """Discover candidate channels automatically for a fresh account."""
+        targets = await self.targets.list_eligible(account_id=account_id)
+        joined = [item for item in targets if item.membership == "joined"]
+        if len(joined) >= 2 or len(targets) >= 2:
+            return targets
+        instance = await WarmupBehaviorProfileRepository().get_by_id(program.behavior_id)
+        interests = list(instance.primary_interests[:2]) if instance else ["technology"]
+        try:
+            from search_agent import SearchAgent
+
+            found = await SearchAgent().find_relevant_chats(
+                {"generated_name": "warmup", "interests": interests},
+                limit=3,
+                account_id=account_id,
+            )
+        except Exception as exc:
+            logger.warning("target discovery failed for %s: %s", account_id, type(exc).__name__)
+            return targets
+        from ks_core.schema.warmup import WarmupTarget
+
+        for item in found:
+            username = (item.get("chat_username") or "").strip()
+            if not username:
+                continue
+            await self.targets.upsert(
+                WarmupTarget(
+                    account_id=account_id,
+                    peer_id=abs(hash(username)) % 10_000_000,
+                    peer_type="channel",
+                    username=username,
+                    status="ELIGIBLE",
+                    language="ru",
+                    topics=interests,
+                    discussion_allowed=False,
+                    membership="not_joined",
+                    created_at=datetime.now(UTC),
+                    updated_at=datetime.now(UTC),
+                )
+            )
+        logger.info("discovered %s candidate channels for account %s", len(found), account_id)
+        return await self.targets.list_eligible(account_id=account_id)
+
+    def _target_dict(self, target) -> dict[str, Any]:
+        return {
+            "target_id": target.id,
+            "peer_id": target.peer_id,
+            "peer_type": target.peer_type,
+            "username": target.username,
+            "topics": target.topics,
+            "language": target.language,
+            "membership": target.membership,
+            "discussion_allowed": target.discussion_allowed,
+        }
+
     async def _plan_next(self, *, account_id: int, now: datetime) -> None:
         program = await self.programs.get_or_raise(account_id)
         if settings.warmup_readiness_enforce:
             await self._evaluate().execute(account_id=account_id, now=now)
             program = await self.programs.get_or_raise(account_id)
             self.domain.assert_eligible(program, now)
+        current_targets = await self.targets.list_eligible(account_id=account_id)
+        fresh_account = not any(item.membership == "joined" for item in current_targets)
         latest = await self.behavior_plans.latest(program.behavior_id)
-        if latest and latest.not_before > now:
+        if latest and latest.not_before > now and not fresh_account:
             return
         epoch = (latest.plan_epoch + 1) if latest else 1
         instance = await WarmupBehaviorProfileRepository().get_by_id(program.behavior_id)
@@ -410,9 +467,18 @@ class FullWarmupRuntime:
             "review_target": "evaluate_target",
             "community_question": "contribute_discussion",
         }.get(behavior.goal, behavior.goal)
-        targets = await self.targets.list_eligible(account_id=account_id)
-        target = self._target_candidate(targets, behavior.behavior_id, epoch)
-        if goal == "rest" or target is None:
+        targets = await self._ensure_targets(account_id, program)
+        joined = [item for item in targets if item.membership == "joined"]
+        candidates = [item for item in targets if item.membership != "joined"]
+        if not joined and candidates:
+            goal = "join_target"
+            target = self._target_dict(candidates[0])
+        else:
+            eligible = joined or targets
+            target = self._target_candidate(eligible, behavior.behavior_id, epoch)
+        if goal in {"join_target", "leave_target"} and target is not None:
+            pass
+        elif goal == "rest" or target is None:
             episode = await PlanWarmupEpisodeUseCase(
                 programs=self.programs,
                 episodes=self.episodes,
@@ -713,6 +779,21 @@ class FullWarmupRuntime:
             task_error=result if result.get("error") else None,
         )
         if outcome == WarmupActionOutcome.SUCCEEDED:
+            if definition.action_class == WarmupActionClass.BG_JOIN and target.get("target_id"):
+                joined_target = await self.targets.get_by_peer(
+                    account_id=episode.account_id,
+                    peer_type=target.get("peer_type", "channel"),
+                    peer_id=int(target["peer_id"]),
+                )
+                joined_target.membership = "joined"
+                joined_target.status = "ELIGIBLE"
+                joined_target.updated_at = datetime.now(UTC)
+                await self.targets.upsert(joined_target)
+                logger.info(
+                    "joined target %s for account %s",
+                    joined_target.username,
+                    episode.account_id,
+                )
             if definition.action_class == WarmupActionClass.BG_READ and target.get("target_id"):
                 await RecordWarmupTargetObservationUseCase(observations=self.observations).execute(
                     account_id=episode.account_id,
