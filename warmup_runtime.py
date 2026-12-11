@@ -432,7 +432,30 @@ class FullWarmupRuntime:
                     updated_at=datetime.now(UTC),
                 )
             )
-        logger.info("discovered %s candidate channels for account %s", len(found), account_id)
+        if not found:
+            # Fallback rotation keeps a fresh account active when web search is empty.
+            fallback = ["@durov", "@telegram", "@pythonlib", "@habr_com"]
+            offset = account_id % len(fallback)
+            rotated = fallback[offset:] + fallback[:offset]
+            for username in rotated[:2]:
+                await self.targets.upsert(
+                    WarmupTarget(
+                        account_id=account_id,
+                        peer_id=abs(hash(username)) % 10_000_000,
+                        peer_type="channel",
+                        username=username,
+                        status="ELIGIBLE",
+                        language="ru",
+                        topics=interests,
+                        discussion_allowed=False,
+                        membership="not_joined",
+                        created_at=datetime.now(UTC),
+                        updated_at=datetime.now(UTC),
+                    )
+                )
+            logger.info("fallback channels selected for account %s", account_id)
+        else:
+            logger.info("discovered %s candidate channels for account %s", len(found), account_id)
         return await self.targets.list_eligible(account_id=account_id)
 
     def _target_dict(self, target) -> dict[str, Any]:
