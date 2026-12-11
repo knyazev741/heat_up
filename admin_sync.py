@@ -209,7 +209,7 @@ async def _sync_deleted_sessions(client: AdminAPIClient) -> set:
                 chunk = deleted_list[i:i+chunk_size]
                 placeholders = ','.join(['?' for _ in chunk])
                 cursor.execute(
-                    f"UPDATE accounts SET is_deleted = 1 WHERE session_id IN ({placeholders})",
+                    f"UPDATE accounts SET is_deleted = 1 WHERE session_id IN ({placeholders}) AND (provider IS NULL OR provider != 'ks_go')",
                     chunk
                 )
             
@@ -312,7 +312,7 @@ async def _verify_active_accounts(client: AdminAPIClient) -> tuple[set, set]:
             cursor = conn.cursor()
             placeholders = ','.join(['?' for _ in verified_deleted])
             cursor.execute(
-                f"UPDATE accounts SET is_deleted = 1 WHERE session_id IN ({placeholders})",
+                f"UPDATE accounts SET is_deleted = 1 WHERE session_id IN ({placeholders}) AND (provider IS NULL OR provider != 'ks_go')",
                 list(verified_deleted)
             )
             conn.commit()
