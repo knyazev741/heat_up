@@ -82,6 +82,7 @@ logger = logging.getLogger(__name__)
 from writing_policy import validate_writer_text
 from warmup_sqlite import (
     WarmupActionRepository,
+    WarmupSignalRepository,
     WarmupBehaviorPlanRepository,
     WarmupBehaviorProfileRepository,
     WarmupConversationRepository,
@@ -507,7 +508,11 @@ class FullWarmupRuntime:
             expected_work_fence=program.work_fence,
             target=target,
             operation_id=str(uuid.uuid5(uuid.NAMESPACE_URL, f"{behavior.behavior_id}:{epoch}")),
-            mode_override=await self._scenario_mode(account_id),
+            mode_override=(
+                ScenarioMode.PASSIVE
+                if goal in {"join_target", "leave_target"}
+                else await self._scenario_mode(account_id)
+            ),
         )
 
     async def _plan_episode_or_noop(self, **kwargs):
@@ -1018,9 +1023,76 @@ class FullWarmupRuntime:
             return await self.telegram.press_bot_button(session_id, peer, int(target["message_id"]), target["button_data"], request_id=request_id)
         return {"error": "unsupported_action_class"}
 
+    async def _apply_ks_go_incoming(self, *, account: dict[str, Any], targets, now: datetime) -> None:
+        account_id = account["id"]
+        for target in targets:
+            username = target.username
+            if not username:
+                continue
+            subscription_id = f"poll:{account_id}:{target.peer_id}"
+            await self.subscriptions.ensure(
+                account_id=account_id,
+                peer_id=target.peer_id,
+                subscription_id=subscription_id,
+            )
+            try:
+                async with KsGoClient() as client:
+                    messages = await client.get_chat_history(
+                        int(account["session_id"]), username, limit=10
+                    )
+            except KsGoError as exc:
+                logger.warning("ks_go history failed for %s: %s", username, exc)
+                continue
+            for message in messages:
+                message_id = message.get("id")
+                if not message_id:
+                    continue
+                await ApplyWarmupIncomingMessageUseCase(
+                    programs=self.programs,
+                    signals=WarmupSignalRepository(),
+                    plan=PlanWarmupEpisodeUseCase(
+                        programs=self.programs,
+                        episodes=self.episodes,
+                        planner=self._planner_client(),
+                        experiment=self._experiment,
+                    ),
+                    conversations=self.conversations,
+                ).execute(
+                    account_id=account_id,
+                    peer_id=target.peer_id,
+                    message_id=int(message_id),
+                    subscription_id=subscription_id,
+                    received_at=now,
+                    payload={
+                        "peer_type": target.peer_type,
+                        "username": username,
+                        "target_id": target.id,
+                        "membership": target.membership,
+                        "discussion_allowed": target.discussion_allowed,
+                        "language": target.language,
+                        "text": str(message.get("text") or message.get("message") or "")[:280],
+                        "sender_id": message.get("sender_id"),
+                        "date": message.get("date"),
+                        "reply_to_msg_id": message.get("reply_to_msg_id"),
+                        "thread_root_id": message.get("thread_root_id"),
+                        "mentioned": message.get("mentioned", False),
+                        "correct_own_answer": message.get("correct_own_answer", False),
+                    },
+                )
+
+    async def _poll_ks_go_subscriptions(self, *, account: dict[str, Any], now: datetime) -> None:
+        """Bounded catch-up over KS GO dialogs; no raw RPC and no blind retries."""
+        targets = await self.targets.list_eligible(account_id=account["id"])
+        if not targets:
+            return
+        await self._apply_ks_go_incoming(account=account, targets=targets, now=now)
+
     async def _poll_subscriptions(self, *, account_id: int, now: datetime) -> None:
         account = get_account_by_id(account_id)
         if account is None:
+            return
+        if (account.get("provider") or "").lower() == "ks_go":
+            await self._poll_ks_go_subscriptions(account=account, now=now)
             return
         for target in await self.targets.list_eligible(account_id=account_id):
             username = target.username
