@@ -39,6 +39,9 @@ class SearchAgent:
         self.google_api_key = settings.google_search_api_key
         self.google_engine_id = settings.google_search_engine_id
         self.google_api_url = "https://www.googleapis.com/customsearch/v1"
+
+        # Free self-hosted search backend (SearXNG) takes priority over Google.
+        self.searxng_url = getattr(settings, "searxng_url", "") or ""
         
         if not self.google_api_key or not self.google_engine_id:
             logger.warning("Google Search API not configured - search will be limited")
@@ -85,8 +88,8 @@ class SearchAgent:
         """
         logger.info(f"🔍 Searching UNIQUE chats for: {persona.get('generated_name')} (no city!)")
 
-        if not self.google_api_key or not self.google_engine_id:
-            logger.error("Google Search API not configured!")
+        if not (self.searxng_url or (self.google_api_key and self.google_engine_id)):
+            logger.error("No search backend configured (SearXNG or Google)")
             return []
 
         # Получаем список каналов занятых другими warmup аккаунтами
@@ -117,16 +120,16 @@ class SearchAgent:
             all_used_queries.extend(queries)
             logger.info(f"Generated {len(queries)} queries")
 
-            # Поиск Google
-            urls_to_scrape = await self._search_google(queries)
-            if not urls_to_scrape:
-                logger.warning("No URLs from Google, retrying...")
-                continue
-
-            # Скрейпинг
-            all_channels = await self._scrape_websites(urls_to_scrape)
+            # SearXNG (free, self-hosted) first; Google+scrape only as fallback.
+            all_channels = await self._search_searxng(queries) if self.searxng_url else {}
             if not all_channels:
-                logger.warning("No channels from scraping, retrying...")
+                urls_to_scrape = await self._search_google(queries)
+                if not urls_to_scrape:
+                    logger.warning("No URLs from search backends, retrying...")
+                    continue
+                all_channels = await self._scrape_websites(urls_to_scrape)
+            if not all_channels:
+                logger.warning("No channels from search, retrying...")
                 continue
 
             # Фильтруем занятые каналы
@@ -159,6 +162,54 @@ class SearchAgent:
 
         logger.info(f"✅ Final: {len(final_results)} unique available channels")
         return final_results[:limit]
+
+    async def _search_searxng(self, queries: List[str]) -> Dict[str, Dict[str, Any]]:
+        """Query self-hosted SearXNG and extract public Telegram usernames from URLs."""
+        channels: Dict[str, Dict[str, Any]] = {}
+        base = self.searxng_url.rstrip("/")
+        async with httpx.AsyncClient(timeout=20.0) as client:
+            for query in queries:
+                params = {
+                    "q": query if "site:t.me" in query.lower() else f"site:t.me {query}",
+                    "format": "json",
+                    "safesearch": 0,
+                    "language": "ru",
+                }
+                try:
+                    response = await client.get(f"{base}/search", params=params)
+                    response.raise_for_status()
+                    results = response.json().get("results", [])
+                except Exception as exc:
+                    logger.warning("SearXNG query failed: %s", type(exc).__name__)
+                    continue
+                logger.info("  → SearXNG returned %s results", len(results))
+                for item in results:
+                    username = self._username_from_url(item.get("url") or "")
+                    if not username or not self._is_valid_username(username, self.blacklisted_domains):
+                        continue
+                    if username in channels:
+                        continue
+                    channels[username] = {
+                        "username": f"@{username}",
+                        "title": (item.get("title") or username)[:100],
+                        "description": (item.get("content") or "")[:300],
+                        "source_url": item.get("url"),
+                    }
+                if len(channels) >= 30:
+                    break
+        logger.info("SearXNG extracted %s candidate channels", len(channels))
+        return channels
+
+    @staticmethod
+    def _username_from_url(url: str) -> str | None:
+        """Extract a public channel username from a t.me URL; ignore invite links."""
+        match = re.match(r"^https?://t\.me/(?:s/)?([A-Za-z][A-Za-z0-9_]{3,31})/?(?:\?.*)?$", url)
+        if not match:
+            return None
+        username = match.group(1)
+        if username.lower() in {"joinchat", "s", "share", "addstickers", "proxy"}:
+            return None
+        return username
 
     def _get_occupied_channels(self, account_id: int) -> List[str]:
         """Получает список каналов занятых другими warmup аккаунтами"""
