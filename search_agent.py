@@ -163,13 +163,31 @@ class SearchAgent:
         logger.info(f"✅ Final: {len(final_results)} unique available channels")
         return final_results[:limit]
 
+    _QUERY_NOISE = {
+        "telegram", "телеграм", "t.me", "группа", "группы", "чат", "чаты",
+        "сообщество", "обсуждение", "дискуссия", "дискуссии", "общение",
+        "community", "group", "chat", "discussion", "канал", "каналы",
+    }
+
+    @classmethod
+    def _query_variants(cls, query: str) -> List[str]:
+        """Long LLM queries return generic pages; add a short topical variant."""
+        words = [w.strip(".,!?\"'") for w in query.split()]
+        core = [w for w in words if w and w.lower() not in cls._QUERY_NOISE]
+        short = " ".join(core[:4]) if core else ""
+        variants = [query]
+        if short and short.lower() != query.lower():
+            variants.append(short)
+        return variants
+
     async def _search_searxng(self, queries: List[str]) -> Dict[str, Dict[str, Any]]:
         """Query self-hosted SearXNG and extract public Telegram usernames from URLs."""
         channels: Dict[str, Dict[str, Any]] = {}
         page_urls: List[str] = []
         base = self.searxng_url.rstrip("/")
         async with httpx.AsyncClient(timeout=20.0) as client:
-            for query in queries:
+            for raw_query in queries:
+              for query in self._query_variants(raw_query):
                 params = {
                     "q": query if "site:t.me" in query.lower() else f"site:t.me {query}",
                     "format": "json",
@@ -202,7 +220,7 @@ class SearchAgent:
         logger.info("SearXNG extracted %s candidate channels", len(channels))
         if not channels and page_urls:
             # Fallback: many results are articles listing Telegram channels.
-            scraped = await self._scrape_websites(page_urls[:10])
+            scraped = await self._scrape_websites([{"url": url} for url in page_urls[:10] if url])
             channels.update(scraped)
             logger.info("SearXNG page scraping added %s channels", len(channels))
         return channels
