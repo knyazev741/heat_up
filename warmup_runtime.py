@@ -737,6 +737,7 @@ class FullWarmupRuntime:
         )
         request_id = action.request_id
         if action.outcome == WarmupActionOutcome.UNKNOWN:
+            # Keep the episode open: UNKNOWN must be reconciled, never retried blind.
             return
         if action.outcome in {
             WarmupActionOutcome.SUCCEEDED,
@@ -744,6 +745,20 @@ class FullWarmupRuntime:
             WarmupActionOutcome.FAILED,
             WarmupActionOutcome.RECONCILED_FAILED,
         }:
+            # A replayed terminal action must still close its episode.
+            if definition.action_class == WarmupActionClass.BG_JOIN and action.outcome in {
+                WarmupActionOutcome.FAILED,
+                WarmupActionOutcome.RECONCILED_FAILED,
+            }:
+                await self._reject_target(episode, target)
+            succeeded = action.outcome in {
+                WarmupActionOutcome.SUCCEEDED,
+                WarmupActionOutcome.RECONCILED_SUCCESS,
+            }
+            episode.state = WarmupEpisodeState.COMPLETED if succeeded else WarmupEpisodeState.FAILED
+            episode.reason = "replayed_terminal_action"
+            episode.updated_at = datetime.now(UTC)
+            await self.episodes.transition(episode, expected_state=WarmupEpisodeState.RUNNING)
             return
 
         if mode == ScenarioMode.PASSIVE_SHARED:
@@ -831,18 +846,8 @@ class FullWarmupRuntime:
             result=result,
             task_error=result if result.get("error") else None,
         )
-        if outcome != WarmupActionOutcome.SUCCEEDED and definition.action_class == WarmupActionClass.BG_JOIN and target.get("target_id"):
-            try:
-                rejected = await self.targets.get_by_peer(
-                    account_id=episode.account_id,
-                    peer_type=target.get("peer_type", "channel"),
-                    peer_id=int(target["peer_id"]),
-                )
-                rejected.status = "REJECTED"
-                rejected.updated_at = datetime.now(UTC)
-                await self.targets.upsert(rejected)
-            except Exception:
-                logger.warning("failed to mark rejected target for %s", episode.account_id)
+        if outcome != WarmupActionOutcome.SUCCEEDED and definition.action_class == WarmupActionClass.BG_JOIN:
+            await self._reject_target(episode, target)
 
         if outcome == WarmupActionOutcome.SUCCEEDED:
             if definition.action_class == WarmupActionClass.BG_JOIN and target.get("target_id"):
@@ -901,6 +906,23 @@ class FullWarmupRuntime:
         episode.reason = result.get("error")
         episode.updated_at = datetime.now(UTC)
         await self.episodes.transition(episode, expected_state=WarmupEpisodeState.RUNNING)
+
+    async def _reject_target(self, episode, target: dict[str, Any]) -> None:
+        """Mark a target unusable after a failed join so it is not retried."""
+        if not target.get("target_id"):
+            return
+        try:
+            rejected = await self.targets.get_by_peer(
+                account_id=episode.account_id,
+                peer_type=target.get("peer_type", "channel"),
+                peer_id=int(target["peer_id"]),
+            )
+            rejected.status = "REJECTED"
+            rejected.updated_at = datetime.now(UTC)
+            await self.targets.upsert(rejected)
+            logger.info("rejected target %s for account %s", rejected.username, episode.account_id)
+        except Exception:
+            logger.warning("failed to mark rejected target for %s", episode.account_id)
 
     @staticmethod
     def _outcome_for_result(result: dict[str, Any]) -> WarmupActionOutcome:
