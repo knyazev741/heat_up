@@ -79,6 +79,15 @@ from telegram_client import TelegramAPIClient
 
 logger = logging.getLogger(__name__)
 
+FALLBACK_CHANNELS = (
+    "@durov",
+    "@telegram",
+    "@pythonlib",
+    "@habr_com",
+    "@tproger",
+    "@nplusone",
+)
+
 from writing_policy import validate_writer_text
 from warmup_sqlite import (
     WarmupActionRepository,
@@ -398,31 +407,56 @@ class FullWarmupRuntime:
         joined = [t for t in targets if t.membership == "joined"]
         return ScenarioMode.PASSIVE if len(joined) < 2 else ScenarioMode.COMMUNITY
 
+    async def _verify_channels(self, account_id: int, usernames: list[str]) -> list[str]:
+        """Keep only usernames that actually resolve in Telegram."""
+        account = get_account_by_id(account_id)
+        if account is None or (account.get("provider") or "").lower() != "ks_go":
+            return [name for name in usernames if name]
+        verified: list[str] = []
+        async with KsGoClient() as client:
+            for username in usernames:
+                if not username:
+                    continue
+                channel = await client.resolve_channel(int(account["session_id"]), username)
+                if channel:
+                    verified.append(username)
+                else:
+                    logger.info("rejected non-existent channel %s for %s", username, account_id)
+        return verified
+
     async def _ensure_targets(self, account_id: int, program) -> list:
-        """Discover candidate channels automatically for a fresh account."""
+        """Discover candidate channels automatically and keep only resolvable ones."""
         targets = await self.targets.list_eligible(account_id=account_id)
         joined = [item for item in targets if item.membership == "joined"]
         if len(joined) >= 2 or len(targets) >= 2:
             return targets
         instance = await WarmupBehaviorProfileRepository().get_by_id(program.behavior_id)
         interests = list(instance.primary_interests[:2]) if instance else ["technology"]
+        found: list[str] = []
         try:
             from search_agent import SearchAgent
 
-            found = await SearchAgent().find_relevant_chats(
+            results = await SearchAgent().find_relevant_chats(
                 {"generated_name": "warmup", "interests": interests},
                 limit=3,
                 account_id=account_id,
             )
+            found = [(item.get("chat_username") or "").strip() for item in results]
         except Exception as exc:
             logger.warning("target discovery failed for %s: %s", account_id, type(exc).__name__)
-            return targets
+
+        verified = await self._verify_channels(account_id, [name for name in found if name])
+        if not verified:
+            offset = account_id % len(FALLBACK_CHANNELS)
+            rotated = list(FALLBACK_CHANNELS[offset:] + FALLBACK_CHANNELS[:offset])
+            verified = (await self._verify_channels(account_id, rotated))[:2]
+            logger.info("fallback channels for account %s: %s", account_id, verified)
+        else:
+            logger.info("discovered %s verified channels for account %s", len(verified), account_id)
+
         from ks_core.schema.warmup import WarmupTarget
 
-        for item in found:
-            username = (item.get("chat_username") or "").strip()
-            if not username:
-                continue
+        for username in verified:
             await self.targets.upsert(
                 WarmupTarget(
                     account_id=account_id,
@@ -438,30 +472,6 @@ class FullWarmupRuntime:
                     updated_at=datetime.now(UTC),
                 )
             )
-        if not found:
-            # Fallback rotation keeps a fresh account active when web search is empty.
-            fallback = ["@durov", "@telegram", "@pythonlib", "@habr_com"]
-            offset = account_id % len(fallback)
-            rotated = fallback[offset:] + fallback[:offset]
-            for username in rotated[:2]:
-                await self.targets.upsert(
-                    WarmupTarget(
-                        account_id=account_id,
-                        peer_id=abs(hash(username)) % 10_000_000,
-                        peer_type="channel",
-                        username=username,
-                        status="ELIGIBLE",
-                        language="ru",
-                        topics=interests,
-                        discussion_allowed=False,
-                        membership="not_joined",
-                        created_at=datetime.now(UTC),
-                        updated_at=datetime.now(UTC),
-                    )
-                )
-            logger.info("fallback channels selected for account %s", account_id)
-        else:
-            logger.info("discovered %s candidate channels for account %s", len(found), account_id)
         return await self.targets.list_eligible(account_id=account_id)
 
     def _target_dict(self, target) -> dict[str, Any]:

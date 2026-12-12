@@ -89,7 +89,7 @@ class KsGoClient:
         response.raise_for_status()
         return response.json()
 
-    async def wait_task(self, task_id: str, *, timeout: float = 120.0, poll: float = 1.0) -> dict[str, Any]:
+    async def wait_task(self, task_id: str, *, timeout: float = 300.0, poll: float = 2.0) -> dict[str, Any]:
         loop = asyncio.get_running_loop()
         start = loop.time()
         while loop.time() - start < timeout:
@@ -98,7 +98,8 @@ class KsGoClient:
             if status == "COMPLETED":
                 return task
             if status in TERMINAL_FAILURES:
-                raise KsGoError(f"task_{status.lower()}")
+                detail = task.get("error") or (task.get("result") or {})
+                raise KsGoError(f"task_{status.lower()}:{str(detail)[:300]}")
             await asyncio.sleep(poll)
         raise KsGoError("task_timeout")
 
@@ -109,7 +110,7 @@ class KsGoClient:
         payload: dict[str, Any],
         *,
         deadline_secs: int = 90,
-        timeout: float = 120.0,
+        timeout: float = 300.0,
     ) -> dict[str, Any]:
         created = await self.create_task(
             account_id,
@@ -136,6 +137,24 @@ class KsGoClient:
         )
         result = task.get("result") or {}
         return list(result.get("messages") or [])
+
+    async def resolve_channel(self, account_id: int, username: str) -> dict[str, Any] | None:
+        """Resolve a username to a channel; returns None when it does not exist."""
+        try:
+            task = await self.run_task(
+                account_id,
+                "getFullChannel",
+                {"target": {"domain": username.lstrip("@")}},
+                deadline_secs=60,
+                timeout=90,
+            )
+        except KsGoError:
+            return None
+        result = task.get("result") or {}
+        channel = result.get("channel") or {}
+        if not channel or channel.get("forbidden"):
+            return None
+        return channel
 
     async def read_history(
         self,
