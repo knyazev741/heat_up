@@ -166,6 +166,7 @@ class SearchAgent:
     async def _search_searxng(self, queries: List[str]) -> Dict[str, Dict[str, Any]]:
         """Query self-hosted SearXNG and extract public Telegram usernames from URLs."""
         channels: Dict[str, Dict[str, Any]] = {}
+        page_urls: List[str] = []
         base = self.searxng_url.rstrip("/")
         async with httpx.AsyncClient(timeout=20.0) as client:
             for query in queries:
@@ -197,19 +198,31 @@ class SearchAgent:
                     }
                 if len(channels) >= 30:
                     break
+                page_urls.append(item.get("url"))
         logger.info("SearXNG extracted %s candidate channels", len(channels))
+        if not channels and page_urls:
+            # Fallback: many results are articles listing Telegram channels.
+            scraped = await self._scrape_websites(page_urls[:10])
+            channels.update(scraped)
+            logger.info("SearXNG page scraping added %s channels", len(channels))
         return channels
 
-    @staticmethod
-    def _username_from_url(url: str) -> str | None:
-        """Extract a public channel username from a t.me URL; ignore invite links."""
-        match = re.match(r"^https?://t\.me/(?:s/)?([A-Za-z][A-Za-z0-9_]{3,31})/?(?:\?.*)?$", url)
+    RESERVED_USERNAMES = {
+        "joinchat", "s", "share", "addstickers", "proxy", "setlanguage",
+        "telegram", "telegramtips", "desktop", "web", "apps", "org", "iv", "addtheme",
+    }
+
+    @classmethod
+    def _username_from_url(cls, url: str) -> str | None:
+        """Extract a public channel username from a Telegram URL; ignore invites."""
+        match = re.match(
+            r"^https?://(?:www\.)?(?:t\.me|telegram\.me|telegram\.dog)/(?:s/)?([A-Za-z][A-Za-z0-9_]{3,31})/?(?:\?.*)?$",
+            url,
+        )
         if not match:
             return None
         username = match.group(1)
-        if username.lower() in {"joinchat", "s", "share", "addstickers", "proxy"}:
-            return None
-        return username
+        return None if username.lower() in cls.RESERVED_USERNAMES else username
 
     def _get_occupied_channels(self, account_id: int) -> List[str]:
         """Получает список каналов занятых другими warmup аккаунтами"""
