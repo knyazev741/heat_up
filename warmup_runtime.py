@@ -382,6 +382,12 @@ class FullWarmupRuntime:
             return {"reason": f"ks_go_status:{status}", "status": None}
         return {"reason": None, "passive_only": False, "reserved_for": None, "status": 0}
 
+    @staticmethod
+    def _episode_window() -> timedelta:
+        """Episode must survive at least one full scheduler cycle plus margin."""
+        interval = timedelta(seconds=int(settings.scheduler_check_interval))
+        return interval + timedelta(minutes=30)
+
     async def _scenario_mode(self, account_id: int) -> ScenarioMode:
         program = await self.programs.get_by_account_id(account_id)
         if program is not None and program.work_mode == WorkMode.PASSIVE_SHARED:
@@ -478,6 +484,10 @@ class FullWarmupRuntime:
             self.domain.assert_eligible(program, now)
         current_targets = await self.targets.list_eligible(account_id=account_id)
         fresh_account = not any(item.membership == "joined" for item in current_targets)
+        open_episodes = await self.episodes.list_open(account_id)
+        if any(episode.goal == "join_target" for episode in open_episodes):
+            logger.debug("skip planning for %s: join episode already open", account_id)
+            return
         latest = await self.behavior_plans.latest(program.behavior_id)
         if latest and latest.not_before > now and not fresh_account:
             return
@@ -528,7 +538,7 @@ class FullWarmupRuntime:
             account_id=account_id,
             goal=goal,
             planned_start=planned_start,
-            planned_end=planned_start + timedelta(minutes=30),
+            planned_end=planned_start + self._episode_window(),
             expected_work_fence=program.work_fence,
             target=target,
             operation_id=str(uuid.uuid5(uuid.NAMESPACE_URL, f"{behavior.behavior_id}:{epoch}")),
@@ -583,7 +593,11 @@ class FullWarmupRuntime:
 
     async def run_due(self, *, account_id: int, now: datetime | None = None) -> None:
         current = now or datetime.now(UTC)
-        await self._poll_subscriptions(account_id=account_id, now=current)
+        try:
+            await self._poll_subscriptions(account_id=account_id, now=current)
+        except Exception as exc:
+            # Ingest failures must never block already-due episodes.
+            logger.warning("subscription ingest failed for %s: %s", account_id, type(exc).__name__)
         due = await ListDueWarmupEpisodesQuery(episodes=self.episodes).execute(now=current, limit=10)
         for episode in due:
             if episode.account_id != account_id:
