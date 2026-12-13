@@ -203,6 +203,9 @@ class WarmupReadinessDomainService:
         return program.model_copy(update={"work_paused": paused})
 
     def enter_incident_hold(self, program: WarmupProgram, now: datetime) -> WarmupProgram:
+        if program.state == WarmupProgramState.INCIDENT_HOLD:
+            # Repeat incidents for the same account are a no-op, not a transition error.
+            return program
         self._require_state(
             program,
             WarmupProgramState.WARMING,
