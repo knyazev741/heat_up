@@ -278,7 +278,8 @@ class WarmupReadinessDomainService:
 
     def close(self, program: WarmupProgram, cause: WarmupCloseCause, now: datetime) -> WarmupProgram:
         if program.state == WarmupProgramState.CLOSED:
-            raise WarmupTransitionError("already_closed", account_id=program.account_id)
+            # Terminal state is idempotent: a repeated close is a no-op.
+            return program
         if cause == WarmupCloseCause.NO_CLOSE:
             raise WarmupTransitionError("close_cause_required", account_id=program.account_id)
         return program.model_copy(
