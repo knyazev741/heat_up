@@ -15,6 +15,7 @@ from ks_api.application.warmup.episodes import (
     PlanWarmupEpisodeUseCase,
 )
 from ks_api.application.warmup.handoff import CompleteWarmupHandoffDrainUseCase
+from ks_api.application.warmup.incidents import WarmupIncidentService
 from ks_api.application.warmup.programs import (
     BeginWarmupHandoffUseCase,
     CompleteWarmupHandoffUseCase,
@@ -282,3 +283,29 @@ async def test_unit_of_work_rolls_back_all_writes(sqlite_db) -> None:
             await programs.create(make_program(account_id=777))
             raise RuntimeError("force_rollback")
     assert await programs.get_by_account_id(777) is None
+
+
+@pytest.mark.asyncio
+async def test_closed_program_does_not_reenter_incident_hold(tmp_path, monkeypatch) -> None:
+    monkeypatch.setattr(database, "DATABASE_PATH", str(tmp_path / "sessions.db"))
+    database.init_database()
+    programs = WarmupProgramRepository()
+    closed = await EnrollWarmupAccountUseCase(
+        programs=programs,
+        domain=WarmupReadinessDomainService(),
+        outbox=WarmupOutboxRepository(),
+        behavior_generator=_generator(),
+        behavior_profiles=WarmupBehaviorProfileRepository(),
+    ).execute(account_id=42)
+    await programs.save(closed, expected_state_version=closed.state_version)
+    with database.get_db_connection() as conn:
+        conn.execute(
+            "UPDATE warmup_program_records SET data = json_set(data, '$.state', 'closed') WHERE account_id = 42"
+        )
+    service = WarmupIncidentService(
+        programs=programs,
+        domain=WarmupReadinessDomainService(),
+        outbox=WarmupOutboxRepository(),
+    )
+    result = await service.apply(account_id=42, kind="spamblock")
+    assert result.state == "closed"

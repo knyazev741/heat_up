@@ -27,7 +27,11 @@ class WarmupIncidentService:
         program = await self._programs.get_by_account_id(account_id)
         if program is None:
             return None
-        if kind in {"spamblock", "frozen"} and program.state == WarmupProgramState.INCIDENT_HOLD:
+        if kind in {"spamblock", "frozen"} and program.state in {
+            WarmupProgramState.INCIDENT_HOLD,
+            WarmupProgramState.CLOSED,
+        }:
+            # A closed program must never transition back into incident hold.
             return program
         if kind == "deleted" and program.state == WarmupProgramState.CLOSED:
             return program
