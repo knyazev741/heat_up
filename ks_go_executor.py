@@ -34,17 +34,21 @@ async def read_messages(
     limit: int = 10,
     mark_read: bool = True,
 ) -> dict[str, Any]:
-    messages = await client.get_chat_history(account_id, username, limit=limit)
+    history_task = await client.get_chat_history_task(account_id, username, limit=limit)
+    messages = list((history_task.get("result") or {}).get("messages") or [])
+    task_uuid = str(history_task.get("id") or "")
     count = len(messages)
     max_id = max((_message_id(m) for m in messages), default=0)
     if mark_read and max_id > 0:
-        await client.read_history(account_id, username, max_id)
+        read_task = await client.read_history_task(account_id, username, max_id)
+        task_uuid = str(read_task.get("id") or task_uuid)
     return {
         "status": "completed",
         "messages_read": count,
         "reactions_sent": 0,
         "messages_saved": 0,
         "max_message_id": max_id,
+        "_ks_go_task_uuid": task_uuid,
         "latest_messages": [
             {
                 "id": _message_id(m),
@@ -64,7 +68,7 @@ async def view_profile(client: KsGoClient, account_id: int, username: str) -> di
     )
     result = task.get("result") or {}
     about = result.get("about") or result.get("full_chat", {}).get("about")
-    return {"status": "completed", "messages_read": 0, "has_about": bool(about)}
+    return {"status": "completed", "messages_read": 0, "has_about": bool(about), "_ks_go_task_uuid": str(task.get("id") or "")}
 
 
 async def join_chat(client: KsGoClient, account_id: int, username: str) -> dict[str, Any]:
@@ -75,13 +79,14 @@ async def join_chat(client: KsGoClient, account_id: int, username: str) -> dict[
         "joined": bool(result.get("joined")),
         "already_member": bool(result.get("already_member")),
         "request_pending": bool(result.get("request_pending")),
+        "_ks_go_task_uuid": str(task.get("id") or ""),
     }
 
 
 async def leave_chat(client: KsGoClient, account_id: int, username: str) -> dict[str, Any]:
     task = await client.run_task(account_id, "leaveChat", {"target": _target(username)})
     result = task.get("result") or {}
-    return {"status": "completed", "left": bool(result.get("left"))}
+    return {"status": "completed", "left": bool(result.get("left")), "_ks_go_task_uuid": str(task.get("id") or "")}
 
 
 async def send_reaction(
@@ -101,7 +106,7 @@ async def send_reaction(
         },
     )
     result = task.get("result") or {}
-    return {"status": "completed", "reaction_ok": bool(result.get("success"))}
+    return {"status": "completed", "reaction_ok": bool(result.get("success")), "_ks_go_task_uuid": str(task.get("id") or "")}
 
 
 async def send_comment(
@@ -121,6 +126,7 @@ async def send_comment(
         "status": "completed",
         "sent": bool(result.get("sent")),
         "message_id": result.get("message_id"),
+        "_ks_go_task_uuid": str(task.get("id") or ""),
     }
 
 
