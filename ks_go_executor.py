@@ -35,7 +35,9 @@ async def read_messages(
     mark_read: bool = True,
 ) -> dict[str, Any]:
     history_task = await client.get_chat_history_task(account_id, username, limit=limit)
-    messages = list((history_task.get("result") or {}).get("messages") or [])
+    messages = KsGoClient._normalize_history_messages(
+        list((history_task.get("result") or {}).get("messages") or [])
+    )
     task_uuid = str(history_task.get("id") or "")
     count = len(messages)
     max_id = max((_message_id(m) for m in messages), default=0)

@@ -11,7 +11,7 @@ class _HistoryClient:
     async def get_chat_history_task(self, account_id, username, *, limit):
         return {
             "id": "history-task-1",
-            "result": {"messages": [{"id": 55, "text": "post"}]},
+            "result": {"messages": [{"message": {"id": 55, "text": "post"}, "target_channel": {"id": 100}}]},
         }
 
     async def read_history_task(self, account_id, username, max_id):
