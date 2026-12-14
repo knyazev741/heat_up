@@ -10,6 +10,7 @@ import pytest
 
 import database
 import warmup_runtime as runtime_module
+from ks_api.application.warmup.episodes import PlanWarmupEpisodeUseCase
 from config import settings
 from ks_core.schema.warmup import (
     BehaviorPlan,
@@ -291,3 +292,29 @@ async def test_healthy_evidence_resumes_incident_hold(sqlite_db, monkeypatch) ->
     recovered = await runtime.programs.get_or_raise(42)
     assert recovered.state == WarmupProgramState.WARMING
     assert recovered.health == WarmupHealth.HEALTHY
+
+
+@pytest.mark.asyncio
+async def test_future_episode_cannot_run_early(sqlite_db) -> None:
+    runtime = _runtime()
+    await _target(42)
+    program = await runtime._ensure_program(42)
+    start = datetime.now(UTC) + timedelta(days=1)
+    episode = await PlanWarmupEpisodeUseCase(
+        programs=runtime.programs,
+        episodes=runtime.episodes,
+        planner=None,
+        experiment=None,
+    ).execute(
+        account_id=42,
+        goal="read_updates",
+        planned_start=start,
+        planned_end=start + timedelta(minutes=30),
+        expected_work_fence=program.work_fence,
+        target={"target_id": 1, "peer_id": 100, "peer_type": "channel", "username": "@runtime", "membership": "joined"},
+    )
+    await runtime._run_episode(episode.episode_uuid, now=datetime.now(UTC))
+    current = await runtime.episodes.get_or_raise(episode.episode_uuid)
+    assert current.state.value == "scheduled"
+    with sqlite_db.get_db_connection() as conn:
+        assert conn.execute("SELECT COUNT(*) FROM warmup_action_records").fetchone()[0] == 0
