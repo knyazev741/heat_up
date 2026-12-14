@@ -63,6 +63,7 @@ from ks_core.schema.warmup import (
     WarmupEpisodeState,
     WarmupHealth,
     WarmupProgram,
+    WarmupProgramState,
     WorkMode,
     WorkType,
 )
@@ -337,6 +338,25 @@ class FullWarmupRuntime:
             program.evidence_fresh = False
             await self.programs.save(program, expected_state_version=program.state_version)
             return
+        if (
+            api_problem
+            and not api_problem.get("reason")
+            and program.state == WarmupProgramState.INCIDENT_HOLD
+            and program.work_mode == WorkMode.NO_WORK
+            and not program.unknown_open
+            and program.close_cause.value == "no_close"
+        ):
+            # Fresh healthy evidence allows a held program to resume after spamblock expiry.
+            program.health = WarmupHealth.HEALTHY
+            program.evidence_fresh = True
+            baseline = self.domain.recover_to_baseline(program, datetime.now(UTC))
+            recovered = self.domain.finish_incident_without_work(baseline, datetime.now(UTC))
+            program = await self.programs.save(
+                recovered,
+                expected_state_version=recovered.state_version,
+            )
+            logger.info("resumed warmup after incident for account %s", account_id)
+
         if settings.warmup_only_enroll and api_problem and (
             api_problem.get("reserved_for") is not None or api_problem.get("status") not in (None, 0)
         ):

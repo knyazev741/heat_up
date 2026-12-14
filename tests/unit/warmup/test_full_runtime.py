@@ -15,6 +15,8 @@ from ks_core.schema.warmup import (
     BehaviorPlan,
     WarmupActionOutcome,
     WarmupExperimentArm,
+    WarmupHealth,
+    WarmupProgramState,
     WarmupTarget,
     WorkMode,
     WorkType,
@@ -270,3 +272,22 @@ async def test_ks_go_channel_resolution_preserves_real_peer_id(sqlite_db, monkey
     monkeypatch.setattr(runtime_module, "KsGoClient", lambda: FakeKsGoClient())
     resolved = await runtime._verify_channels(42, ["@pythonlib"])
     assert resolved == [{"username": "@pythonlib", "peer_id": 1006503122, "peer_type": "channel"}]
+
+
+@pytest.mark.asyncio
+async def test_healthy_evidence_resumes_incident_hold(sqlite_db, monkeypatch) -> None:
+    runtime = _runtime()
+    program = await runtime._ensure_program(42)
+    program.state = WarmupProgramState.INCIDENT_HOLD
+    program.health = WarmupHealth.DEGRADED
+    await runtime.programs.save(program, expected_state_version=program.state_version)
+    monkeypatch.setattr(
+        runtime_module,
+        "verify_account_status_via_api",
+        AsyncMock(return_value={"reason": None, "passive_only": False, "reserved_for": None, "status": 0}),
+    )
+    await _target(42)
+    await runtime.warmup_account(42)
+    recovered = await runtime.programs.get_or_raise(42)
+    assert recovered.state == WarmupProgramState.WARMING
+    assert recovered.health == WarmupHealth.HEALTHY
