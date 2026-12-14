@@ -47,7 +47,7 @@ def init_warmup_schema() -> None:
         schema_ready = None
         if conn.execute("SELECT name FROM sqlite_master WHERE type = 'table' AND name = 'warmup_schema_meta'").fetchone():
             schema_ready = conn.execute("SELECT MAX(version) FROM warmup_schema_meta").fetchone()
-        if schema_ready and int(schema_ready[0]) >= 2:
+        if schema_ready and schema_ready[0] is not None and int(schema_ready[0]) >= 2:
             return
         conn.execute(
             "CREATE TABLE IF NOT EXISTS warmup_schema_meta (version INTEGER NOT NULL, updated_at TEXT NOT NULL)"
