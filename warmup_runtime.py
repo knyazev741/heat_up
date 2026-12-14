@@ -668,6 +668,9 @@ class FullWarmupRuntime:
         episode = await self.episodes.get_or_raise(episode_uuid)
         if episode.state not in {WarmupEpisodeState.SCHEDULED, WarmupEpisodeState.ADMITTED}:
             return
+        if episode.planned_start > now:
+            # Never run an episode early, including direct/manual execution.
+            return
         previous_state = episode.state
         episode.state = WarmupEpisodeState.RUNNING
         episode.updated_at = now
