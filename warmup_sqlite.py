@@ -46,7 +46,7 @@ def init_warmup_schema() -> None:
     with get_db_connection() as conn:
         schema_ready = None
         if conn.execute("SELECT name FROM sqlite_master WHERE type = 'table' AND name = 'warmup_schema_meta'").fetchone():
-            schema_ready = conn.execute("SELECT version FROM warmup_schema_meta").fetchone()
+            schema_ready = conn.execute("SELECT MAX(version) FROM warmup_schema_meta").fetchone()
         if schema_ready and int(schema_ready[0]) >= 2:
             return
         conn.execute(
@@ -265,12 +265,9 @@ def init_warmup_schema() -> None:
             """
         )
         _backfill_discovered_chats(conn)
+        conn.execute("DELETE FROM warmup_schema_meta")
         conn.execute(
-            """
-            INSERT INTO warmup_schema_meta (version, updated_at)
-            VALUES (2, datetime('now'))
-            ON CONFLICT(rowid) DO UPDATE SET version = 2, updated_at = datetime('now')
-            """
+            "INSERT INTO warmup_schema_meta (version, updated_at) VALUES (2, datetime('now'))"
         )
 
 
@@ -313,6 +310,25 @@ def _backfill_discovered_chats(conn: sqlite3.Connection) -> None:
                 WHERE id = ?
                 """,
                 (status, int(discussion_allowed), membership, existing["id"]),
+            )
+            continue
+        existing_peer = conn.execute(
+            """
+            SELECT id FROM warmup_targets
+            WHERE account_id = ? AND peer_type = ? AND peer_id = ?
+            LIMIT 1
+            """,
+            (row["account_id"], row["chat_type"], row["id"]),
+        ).fetchone()
+        if existing_peer:
+            conn.execute(
+                """
+                UPDATE warmup_targets
+                SET username = ?, status = ?, discussion_allowed = ?, membership = ?,
+                    updated_at = datetime('now')
+                WHERE id = ?
+                """,
+                (username, status, int(discussion_allowed), membership, existing_peer["id"]),
             )
             continue
         conn.execute(

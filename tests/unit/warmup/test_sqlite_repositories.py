@@ -265,6 +265,15 @@ async def test_discovered_chats_are_backfilled_as_targets(tmp_path, monkeypatch)
             (datetime.now(UTC).isoformat(),),
         ).lastrowid
     with database.get_db_connection() as conn:
+        conn.execute(
+            """
+            INSERT INTO warmup_targets
+            (account_id, peer_id, peer_type, username, status, topics,
+             discussion_allowed, membership, created_at, updated_at)
+            VALUES (42, ?, 'channel', '@previous_alias', 'DISCOVERED', '[]', 0, 'not_joined', ?, ?)
+            """,
+            (peer_id, datetime.now(UTC).isoformat(), datetime.now(UTC).isoformat()),
+        )
         conn.execute("DELETE FROM warmup_schema_meta")
     init_warmup_schema()
     targets = await WarmupTargetRepository().list_eligible(account_id=42)
