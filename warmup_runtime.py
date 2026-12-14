@@ -889,6 +889,12 @@ class FullWarmupRuntime:
                 )
             return
 
+        task_uuid = result.get("_ks_go_task_uuid")
+        if task_uuid:
+            await MarkWarmupActionSubmittedUseCase(actions=self.actions).execute(
+                request_id=request_id,
+                ks_go_task_uuid=str(task_uuid),
+            )
         outcome = self._outcome_for_result(result)
         await self._apply_outcome(
             request_id=request_id,

@@ -1,0 +1,43 @@
+"""KS GO task identity is preserved in warmup action evidence."""
+
+from __future__ import annotations
+
+import pytest
+
+from ks_go_executor import join_chat, read_messages
+
+
+class _HistoryClient:
+    async def get_chat_history_task(self, account_id, username, *, limit):
+        return {
+            "id": "history-task-1",
+            "result": {"messages": [{"id": 55, "text": "post"}]},
+        }
+
+    async def read_history_task(self, account_id, username, max_id):
+        assert max_id == 55
+        return {"id": "read-task-2", "result": {"success": True}}
+
+
+class _MutationClient:
+    async def run_task(self, account_id, method, payload, **kwargs):
+        assert method == "joinChat"
+        return {
+            "id": "join-task-3",
+            "result": {"joined": True, "already_member": False},
+        }
+
+
+@pytest.mark.asyncio
+async def test_read_action_contains_read_history_task_uuid() -> None:
+    result = await read_messages(_HistoryClient(), 1159, "@habr_com", limit=1)
+    assert result["status"] == "completed"
+    assert result["messages_read"] == 1
+    assert result["_ks_go_task_uuid"] == "read-task-2"
+
+
+@pytest.mark.asyncio
+async def test_join_action_contains_task_uuid() -> None:
+    result = await join_chat(_MutationClient(), 1159, "@habr_com")
+    assert result["joined"] is True
+    assert result["_ks_go_task_uuid"] == "join-task-3"

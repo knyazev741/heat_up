@@ -123,6 +123,19 @@ class KsGoClient:
             raise KsGoError("task_id_missing")
         return await self.wait_task(task_id, timeout=timeout)
 
+    async def get_chat_history_task(
+        self,
+        account_id: int,
+        username: str,
+        *,
+        limit: int = 10,
+    ) -> dict[str, Any]:
+        return await self.run_task(
+            account_id,
+            "getChatHistory",
+            {"limit": limit, "target": {"domain": username.lstrip("@")}},
+        )
+
     async def get_chat_history(
         self,
         account_id: int,
@@ -130,11 +143,7 @@ class KsGoClient:
         *,
         limit: int = 10,
     ) -> list[dict[str, Any]]:
-        task = await self.run_task(
-            account_id,
-            "getChatHistory",
-            {"limit": limit, "target": {"domain": username.lstrip("@")}},
-        )
+        task = await self.get_chat_history_task(account_id, username, limit=limit)
         result = task.get("result") or {}
         return list(result.get("messages") or [])
 
@@ -156,15 +165,23 @@ class KsGoClient:
             return None
         return channel
 
+    async def read_history_task(
+        self,
+        account_id: int,
+        username: str,
+        max_id: int,
+    ) -> dict[str, Any]:
+        return await self.run_task(
+            account_id,
+            "readHistory",
+            {"max_id": max_id, "target": {"domain": username.lstrip("@")}},
+        )
+
     async def read_history(
         self,
         account_id: int,
         username: str,
         max_id: int,
     ) -> dict[str, Any]:
-        task = await self.run_task(
-            account_id,
-            "readHistory",
-            {"max_id": max_id, "target": {"domain": username.lstrip("@")}},
-        )
+        task = await self.read_history_task(account_id, username, max_id)
         return task.get("result") or {}
