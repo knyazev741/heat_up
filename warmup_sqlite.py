@@ -47,7 +47,7 @@ def init_warmup_schema() -> None:
         schema_ready = None
         if conn.execute("SELECT name FROM sqlite_master WHERE type = 'table' AND name = 'warmup_schema_meta'").fetchone():
             schema_ready = conn.execute("SELECT version FROM warmup_schema_meta").fetchone()
-        if schema_ready:
+        if schema_ready and int(schema_ready[0]) >= 2:
             return
         conn.execute(
             "CREATE TABLE IF NOT EXISTS warmup_schema_meta (version INTEGER NOT NULL, updated_at TEXT NOT NULL)"
@@ -241,28 +241,98 @@ def init_warmup_schema() -> None:
             );
             """
         )
-        # Preserve existing memberships discovered by the legacy HitUp path.
+        # Preserve one active owner per channel; duplicates remain as rejected history.
+        conn.execute(
+            """
+            WITH ranked AS (
+                SELECT id, ROW_NUMBER() OVER (
+                    PARTITION BY lower(username)
+                    ORDER BY CASE membership WHEN 'joined' THEN 0 ELSE 1 END, id
+                ) AS rn
+                FROM warmup_targets
+                WHERE username IS NOT NULL AND status != 'REJECTED'
+            )
+            UPDATE warmup_targets
+            SET status = 'REJECTED', updated_at = datetime('now')
+            WHERE id IN (SELECT id FROM ranked WHERE rn > 1)
+            """
+        )
+        conn.execute(
+            """
+            CREATE UNIQUE INDEX IF NOT EXISTS idx_warmup_target_username_unique
+            ON warmup_targets(lower(username))
+            WHERE username IS NOT NULL AND status != 'REJECTED'
+            """
+        )
+        _backfill_discovered_chats(conn)
+        conn.execute(
+            """
+            INSERT INTO warmup_schema_meta (version, updated_at)
+            VALUES (2, datetime('now'))
+            ON CONFLICT(rowid) DO UPDATE SET version = 2, updated_at = datetime('now')
+            """
+        )
+
+
+def _backfill_discovered_chats(conn: sqlite3.Connection) -> None:
+    """Backfill legacy memberships without violating global channel ownership."""
+    rows = conn.execute(
+        """
+        SELECT id, account_id, chat_username, chat_type, is_joined, is_active, discovered_at
+        FROM discovered_chats WHERE chat_username IS NOT NULL
+        """
+    ).fetchall()
+    for row in rows:
+        username = row["chat_username"]
+        other = conn.execute(
+            """
+            SELECT id FROM warmup_targets
+            WHERE lower(username) = lower(?) AND account_id != ? AND status != 'REJECTED'
+            LIMIT 1
+            """,
+            (username, row["account_id"]),
+        ).fetchone()
+        if other:
+            continue
+        status = "ELIGIBLE" if row["is_active"] and row["is_joined"] else "DISCOVERED"
+        discussion_allowed = bool(row["is_joined"] and row["chat_type"] == "channel")
+        membership = "joined" if row["is_joined"] else "not_joined"
+        existing = conn.execute(
+            """
+            SELECT id FROM warmup_targets
+            WHERE account_id = ? AND lower(username) = lower(?) AND status != 'REJECTED'
+            LIMIT 1
+            """,
+            (row["account_id"], username),
+        ).fetchone()
+        if existing:
+            conn.execute(
+                """
+                UPDATE warmup_targets
+                SET status = ?, discussion_allowed = ?, membership = ?, updated_at = datetime('now')
+                WHERE id = ?
+                """,
+                (status, int(discussion_allowed), membership, existing["id"]),
+            )
+            continue
         conn.execute(
             """
             INSERT INTO warmup_targets
             (account_id, peer_id, peer_type, username, status, language, topics,
              discussion_allowed, membership, created_at, updated_at)
-            SELECT account_id, id, chat_type, chat_username,
-                   CASE WHEN is_active = 1 AND is_joined = 1 THEN 'ELIGIBLE' ELSE 'DISCOVERED' END,
-                   'ru', '["general"]',
-                   CASE WHEN is_joined = 1 AND chat_type = 'channel' THEN 1 ELSE 0 END,
-                   CASE WHEN is_joined = 1 THEN 'joined' ELSE 'not_joined' END,
-                   discovered_at, datetime('now')
-            FROM discovered_chats WHERE 1
-            ON CONFLICT(account_id, peer_type, peer_id) DO UPDATE SET
-                username = excluded.username,
-                status = excluded.status,
-                discussion_allowed = excluded.discussion_allowed,
-                membership = excluded.membership,
-                updated_at = excluded.updated_at
-            """
+            VALUES (?, ?, ?, ?, ?, 'ru', '["general"]', ?, ?, ?, datetime('now'))
+            """,
+            (
+                row["account_id"],
+                row["id"],
+                row["chat_type"],
+                username,
+                status,
+                int(discussion_allowed),
+                membership,
+                row["discovered_at"],
+            ),
         )
-        conn.execute("INSERT OR IGNORE INTO warmup_schema_meta (version, updated_at) VALUES (1, datetime('now'))")
 
 
 def _now() -> str:
@@ -1220,6 +1290,19 @@ class WarmupTargetRepository:
             )
         targets = [self._dto(row) for row in rows]
         return targets if interest is None else [target for target in targets if interest in target.topics]
+
+    async def reserved_usernames(self, *, exclude_account_id: int) -> set[str]:
+        """Return lowercase channel names already owned by another account."""
+        with get_db_connection() as conn:
+            rows = _many(
+                conn,
+                """
+                SELECT DISTINCT lower(username) AS username FROM warmup_targets
+                WHERE account_id != ? AND username IS NOT NULL AND status != 'REJECTED'
+                """,
+                (exclude_account_id,),
+            )
+        return {row["username"] for row in rows}
 
 
 class WarmupKnowledgeRepository:
