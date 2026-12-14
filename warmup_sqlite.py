@@ -49,6 +49,9 @@ def init_warmup_schema() -> None:
             schema_ready = conn.execute("SELECT MAX(version) FROM warmup_schema_meta").fetchone()
         if schema_ready and schema_ready[0] is not None and int(schema_ready[0]) >= 2:
             return
+        conn.execute("PRAGMA busy_timeout=120000")
+        conn.commit()
+        conn.execute("PRAGMA journal_mode=WAL")
         conn.execute(
             "CREATE TABLE IF NOT EXISTS warmup_schema_meta (version INTEGER NOT NULL, updated_at TEXT NOT NULL)"
         )
@@ -242,6 +245,7 @@ def init_warmup_schema() -> None:
             """
         )
         # Preserve one active owner per channel; duplicates remain as rejected history.
+        conn.commit()
         conn.execute(
             """
             WITH ranked AS (
@@ -257,6 +261,7 @@ def init_warmup_schema() -> None:
             WHERE id IN (SELECT id FROM ranked WHERE rn > 1)
             """
         )
+        conn.commit()
         conn.execute(
             """
             CREATE UNIQUE INDEX IF NOT EXISTS idx_warmup_target_username_unique
