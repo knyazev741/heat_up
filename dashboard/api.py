@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import asyncio
 import json
+from datetime import UTC, datetime, timedelta
 from typing import Any
 
 from fastapi import APIRouter, Depends, HTTPException, Request, Response
@@ -98,6 +99,46 @@ async def accounts() -> list[dict[str, Any]]:
             ORDER BY a.id DESC LIMIT 250
             """
         ).fetchall()
+        cutoff = (datetime.now(UTC) - timedelta(hours=24)).isoformat()
+        action_rows = conn.execute(
+            """
+            SELECT account_id, outcome, updated_at,
+                   json_extract(data, '$.action_class') AS action_class
+            FROM warmup_action_records WHERE updated_at >= ?
+            """,
+            (cutoff,),
+        ).fetchall()
+        noop_rows = conn.execute(
+            """
+            SELECT account_id, COUNT(*) AS count FROM warmup_episode_records
+            WHERE state = 'noop' AND updated_at >= ? GROUP BY account_id
+            """,
+            (cutoff,),
+        ).fetchall()
+        joined_rows = conn.execute(
+            """
+            SELECT account_id, COUNT(*) AS count FROM warmup_targets
+            WHERE membership = 'joined' AND status != 'REJECTED' GROUP BY account_id
+            """
+        ).fetchall()
+    metrics: dict[int, dict[str, Any]] = {}
+    for action in action_rows:
+        account_metrics = metrics.setdefault(
+            action["account_id"],
+            {"reads_24h": 0, "joins_24h": 0, "last_action_at": None, "last_outcome": None},
+        )
+        if action["outcome"] not in {"succeeded", "reconciled_success"}:
+            continue
+        if action["action_class"] in {"bg_read", "bg_read_mark"}:
+            account_metrics["reads_24h"] += 1
+        elif action["action_class"] == "bg_join":
+            account_metrics["joins_24h"] += 1
+        previous = account_metrics["last_action_at"]
+        if previous is None or action["updated_at"] > previous:
+            account_metrics["last_action_at"] = action["updated_at"]
+            account_metrics["last_outcome"] = action["outcome"]
+    noop_counts = {row["account_id"]: row["count"] for row in noop_rows}
+    joined_counts = {row["account_id"]: row["count"] for row in joined_rows}
     result = []
     for row in rows:
         program = json.loads(row["data"]) if row["data"] else {}
@@ -117,6 +158,12 @@ async def accounts() -> list[dict[str, Any]]:
                 "program_state": program.get("state"),
                 "unknown_open": program.get("unknown_open", False),
                 "allowlisted": row["id"] in pilot,
+                **metrics.get(
+                    row["id"],
+                    {"reads_24h": 0, "joins_24h": 0, "last_action_at": None, "last_outcome": None},
+                ),
+                "noop_24h": noop_counts.get(row["id"], 0),
+                "joined_targets": joined_counts.get(row["id"], 0),
             }
         )
     return result

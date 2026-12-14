@@ -91,6 +91,7 @@ async function loadAccounts() {
     <td class="${stateClass(a.health)}">${text(a.health)}${a.frozen ? " · frozen" : ""}${a.banned ? " · banned" : ""}${a.deleted ? " · deleted" : ""}</td>
     <td>${text(a.program_state)}<br><span class="muted">stage ${a.warmup_stage}</span></td>
     <td>${text(a.work_mode)}<br><span class="muted">fence ${a.work_fence}</span></td>
+    <td><span class="state-good">${a.reads_24h} чтений</span> · ${a.joins_24h} joins<br><span class="muted">${a.noop_24h} NOOP · ${a.joined_targets} каналов</span></td>
     <td>${a.allowlisted ? "да" : "нет"}</td>
     <td><button class="button secondary" data-account="${a.id}">Детали</button> <button class="button primary" data-warmup="${a.id}">Запуск</button></td>
   </tr>`).join("") || "<tr><td colspan=6>Нет аккаунтов</td></tr>";

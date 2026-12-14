@@ -49,6 +49,10 @@ def test_overview_accounts_settings_and_static_ui(tmp_path, monkeypatch) -> None
     accounts = client.get("/dashboard/api/accounts").json()
     assert accounts[0]["id"] == 212
     assert accounts[0]["allowlisted"] is True
+    assert accounts[0]["reads_24h"] == 0
+    assert accounts[0]["joins_24h"] == 0
+    assert accounts[0]["noop_24h"] == 0
+    assert accounts[0]["joined_targets"] == 0
     settings = client.get("/dashboard/api/settings").json()
     assert settings["planner_model"] == "deepseek-chat"
     assert settings["deepseek_key_present"] in {True, False}
