@@ -123,6 +123,23 @@ class KsGoClient:
             raise KsGoError("task_id_missing")
         return await self.wait_task(task_id, timeout=timeout)
 
+    @staticmethod
+    def _normalize_history_messages(messages: list[Any]) -> list[dict[str, Any]]:
+        """Flatten KS GO's {message: {...}, target_channel: {...}} envelopes."""
+        normalized: list[dict[str, Any]] = []
+        for item in messages:
+            if not isinstance(item, dict):
+                continue
+            inner = item.get("message")
+            if isinstance(inner, dict):
+                message = dict(inner)
+                if item.get("target_channel") is not None:
+                    message["target_channel"] = item["target_channel"]
+                normalized.append(message)
+            else:
+                normalized.append(item)
+        return normalized
+
     async def get_chat_history_task(
         self,
         account_id: int,
@@ -130,11 +147,17 @@ class KsGoClient:
         *,
         limit: int = 10,
     ) -> dict[str, Any]:
-        return await self.run_task(
+        task = await self.run_task(
             account_id,
             "getChatHistory",
             {"limit": limit, "target": {"domain": username.lstrip("@")}},
         )
+        result = dict(task.get("result") or {})
+        result["messages"] = self._normalize_history_messages(
+            list(result.get("messages") or [])
+        )
+        task["result"] = result
+        return task
 
     async def get_chat_history(
         self,
