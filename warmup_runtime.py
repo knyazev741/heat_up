@@ -10,6 +10,7 @@ import hashlib
 import json
 import logging
 import secrets
+import sqlite3
 import uuid
 from datetime import UTC, datetime, timedelta
 from typing import Any
@@ -86,6 +87,12 @@ FALLBACK_CHANNELS = (
     "@habr_com",
     "@tproger",
     "@nplusone",
+    "@pythonquestions",
+    "@ru_python",
+    "@pygen_ru",
+    "@bookclubreading",
+    "@booksyandex",
+    "@booksaroundme",
 )
 
 from writing_policy import validate_writer_text
@@ -407,29 +414,42 @@ class FullWarmupRuntime:
         joined = [t for t in targets if t.membership == "joined"]
         return ScenarioMode.PASSIVE if len(joined) < 2 else ScenarioMode.COMMUNITY
 
-    async def _verify_channels(self, account_id: int, usernames: list[str]) -> list[str]:
-        """Keep only usernames that actually resolve in Telegram."""
+    async def _verify_channels(self, account_id: int, usernames: list[str]) -> list[dict[str, Any]]:
+        """Resolve candidates and preserve stable Telegram peer identity."""
         account = get_account_by_id(account_id)
+        verified: list[dict[str, Any]] = []
         if account is None or (account.get("provider") or "").lower() != "ks_go":
-            return [name for name in usernames if name]
-        verified: list[str] = []
+            for username in usernames:
+                if username:
+                    peer_id = int.from_bytes(
+                        hashlib.sha256(username.lower().encode()).digest()[:8], "big"
+                    ) % 1_000_000_000
+                    verified.append({"username": username, "peer_id": peer_id, "peer_type": "channel"})
+            return verified
         async with KsGoClient() as client:
             for username in usernames:
                 if not username:
                     continue
                 channel = await client.resolve_channel(int(account["session_id"]), username)
-                if channel:
-                    verified.append(username)
+                if channel and channel.get("id") is not None:
+                    verified.append(
+                        {
+                            "username": username,
+                            "peer_id": int(channel["id"]),
+                            "peer_type": "channel",
+                        }
+                    )
                 else:
                     logger.info("rejected non-existent channel %s for %s", username, account_id)
         return verified
 
     async def _ensure_targets(self, account_id: int, program) -> list:
-        """Discover candidate channels automatically and keep only resolvable ones."""
+        """Discover resolvable channels without sharing them across accounts."""
         targets = await self.targets.list_eligible(account_id=account_id)
         joined = [item for item in targets if item.membership == "joined"]
         if len(joined) >= 2 or len(targets) >= 2:
             return targets
+        occupied = await self.targets.reserved_usernames(exclude_account_id=account_id)
         instance = await WarmupBehaviorProfileRepository().get_by_id(program.behavior_id)
         interests = list(instance.primary_interests[:2]) if instance else ["technology"]
         found: list[str] = []
@@ -445,33 +465,43 @@ class FullWarmupRuntime:
         except Exception as exc:
             logger.warning("target discovery failed for %s: %s", account_id, type(exc).__name__)
 
-        verified = await self._verify_channels(account_id, [name for name in found if name])
+        available = [
+            name for name in found if name and name.lstrip("@").lower() not in occupied
+        ]
+        verified = await self._verify_channels(account_id, available)
         if not verified:
             offset = account_id % len(FALLBACK_CHANNELS)
             rotated = list(FALLBACK_CHANNELS[offset:] + FALLBACK_CHANNELS[:offset])
-            verified = (await self._verify_channels(account_id, rotated))[:2]
+            available_fallback = [
+                name for name in rotated if name.lstrip("@").lower() not in occupied
+            ]
+            verified = (await self._verify_channels(account_id, available_fallback))[:2]
             logger.info("fallback channels for account %s: %s", account_id, verified)
         else:
             logger.info("discovered %s verified channels for account %s", len(verified), account_id)
 
         from ks_core.schema.warmup import WarmupTarget
 
-        for username in verified:
-            await self.targets.upsert(
-                WarmupTarget(
-                    account_id=account_id,
-                    peer_id=abs(hash(username)) % 10_000_000,
-                    peer_type="channel",
-                    username=username,
-                    status="ELIGIBLE",
-                    language="ru",
-                    topics=interests,
-                    discussion_allowed=False,
-                    membership="not_joined",
-                    created_at=datetime.now(UTC),
-                    updated_at=datetime.now(UTC),
+        for candidate in verified:
+            try:
+                await self.targets.upsert(
+                    WarmupTarget(
+                        account_id=account_id,
+                        peer_id=candidate["peer_id"],
+                        peer_type=candidate["peer_type"],
+                        username=candidate["username"],
+                        status="ELIGIBLE",
+                        language="ru",
+                        topics=interests,
+                        discussion_allowed=False,
+                        membership="not_joined",
+                        created_at=datetime.now(UTC),
+                        updated_at=datetime.now(UTC),
+                    )
                 )
-            )
+            except sqlite3.IntegrityError:
+                # Another account reserved this channel concurrently; skip it.
+                logger.info("channel already reserved: %s", candidate["username"])
         return await self.targets.list_eligible(account_id=account_id)
 
     def _target_dict(self, target) -> dict[str, Any]:

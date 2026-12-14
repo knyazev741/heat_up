@@ -309,3 +309,33 @@ async def test_closed_program_does_not_reenter_incident_hold(tmp_path, monkeypat
     )
     result = await service.apply(account_id=42, kind="spamblock")
     assert result.state == "closed"
+
+
+@pytest.mark.asyncio
+async def test_target_migration_keeps_single_active_channel_owner(tmp_path, monkeypatch) -> None:
+    monkeypatch.setattr(database, "DATABASE_PATH", str(tmp_path / "sessions.db"))
+    database.init_database()
+    with database.get_db_connection() as conn:
+        conn.execute("DROP INDEX IF EXISTS idx_warmup_target_username_unique")
+        for account_id in (1, 2):
+            conn.execute(
+                """
+                INSERT INTO warmup_targets
+                (account_id, peer_id, peer_type, username, status, topics,
+                 discussion_allowed, membership, created_at, updated_at)
+                VALUES (?, ?, 'channel', '@shared', 'ELIGIBLE', '[]', 0, 'joined', ?, ?)
+                """,
+                (account_id, account_id * 100, datetime.now(UTC).isoformat(), datetime.now(UTC).isoformat()),
+            )
+        conn.execute("DELETE FROM warmup_schema_meta")
+    init_warmup_schema()
+    with database.get_db_connection() as conn:
+        active = conn.execute(
+            "SELECT account_id FROM warmup_targets WHERE username = '@shared' AND status != 'REJECTED'"
+        ).fetchall()
+        rejected = conn.execute(
+            "SELECT COUNT(*) FROM warmup_targets WHERE username = '@shared' AND status = 'REJECTED'"
+        ).fetchone()[0]
+    assert len(active) == 1
+    assert rejected == 1
+    assert await WarmupTargetRepository().reserved_usernames(exclude_account_id=active[0][0] + 100) == {"@shared"}

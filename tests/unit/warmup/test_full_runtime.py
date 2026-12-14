@@ -244,3 +244,29 @@ async def test_fresh_account_discovers_targets_and_joins(sqlite_db, monkeypatch)
         episodes = conn.execute("SELECT state, json_extract(data, '$.goal') FROM warmup_episode_records").fetchall()
     assert targets and targets[0]["username"] == "@learn_python"
     assert any(row[1] == "join_target" for row in episodes)
+
+
+@pytest.mark.asyncio
+async def test_ks_go_channel_resolution_preserves_real_peer_id(sqlite_db, monkeypatch) -> None:
+    runtime = _runtime()
+    monkeypatch.setattr(
+        runtime_module,
+        "get_account_by_id",
+        lambda _account_id: {"id": 42, "session_id": "1159", "provider": "ks_go"},
+    )
+
+    class FakeKsGoClient:
+        async def __aenter__(self):
+            return self
+
+        async def __aexit__(self, *_args):
+            return None
+
+        async def resolve_channel(self, account_id, username):
+            assert account_id == 1159
+            assert username == "@pythonlib"
+            return {"id": 1006503122, "is_broadcast": True}
+
+    monkeypatch.setattr(runtime_module, "KsGoClient", lambda: FakeKsGoClient())
+    resolved = await runtime._verify_channels(42, ["@pythonlib"])
+    assert resolved == [{"username": "@pythonlib", "peer_id": 1006503122, "peer_type": "channel"}]
