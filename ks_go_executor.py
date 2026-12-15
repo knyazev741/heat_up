@@ -119,7 +119,7 @@ async def send_comment(
     *,
     reply_to_msg_id: int | None = None,
 ) -> dict[str, Any]:
-    payload: dict[str, Any] = {"target": _target(username), "text": text}
+    payload: dict[str, Any] = {"target": _target(username), "text": {"text": text}}
     if reply_to_msg_id:
         payload["reply_to_msg_id"] = int(reply_to_msg_id)
     task = await client.run_task(account_id, "sendMessage", payload)
