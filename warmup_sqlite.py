@@ -47,7 +47,7 @@ def init_warmup_schema() -> None:
         schema_ready = None
         if conn.execute("SELECT name FROM sqlite_master WHERE type = 'table' AND name = 'warmup_schema_meta'").fetchone():
             schema_ready = conn.execute("SELECT MAX(version) FROM warmup_schema_meta").fetchone()
-        if schema_ready and schema_ready[0] is not None and int(schema_ready[0]) >= 2:
+        if schema_ready and schema_ready[0] is not None and int(schema_ready[0]) >= 3:
             return
         conn.execute("PRAGMA busy_timeout=120000")
         conn.commit()
@@ -244,6 +244,9 @@ def init_warmup_schema() -> None:
             );
             """
         )
+        conn.execute("PRAGMA table_info(warmup_targets)")
+        if "linked_chat_id" not in {row["name"] for row in conn.execute("PRAGMA table_info(warmup_targets)")}:
+            conn.execute("ALTER TABLE warmup_targets ADD COLUMN linked_chat_id INTEGER")
         # Preserve one active owner per channel; duplicates remain as rejected history.
         conn.commit()
         conn.execute(
@@ -272,7 +275,7 @@ def init_warmup_schema() -> None:
         _backfill_discovered_chats(conn)
         conn.execute("DELETE FROM warmup_schema_meta")
         conn.execute(
-            "INSERT INTO warmup_schema_meta (version, updated_at) VALUES (2, datetime('now'))"
+            "INSERT INTO warmup_schema_meta (version, updated_at) VALUES (3, datetime('now'))"
         )
 
 
@@ -1247,6 +1250,7 @@ class WarmupTargetRepository:
             language=row["language"],
             topics=json.loads(row["topics"]),
             discussion_allowed=bool(row["discussion_allowed"]),
+            linked_chat_id=row["linked_chat_id"],
             membership=row["membership"],
             created_at=datetime.fromisoformat(row["created_at"]),
             updated_at=datetime.fromisoformat(row["updated_at"]),
@@ -1260,14 +1264,15 @@ class WarmupTargetRepository:
                 """
                 INSERT INTO warmup_targets
                 (account_id, peer_id, peer_type, username, status, language, topics,
-                 discussion_allowed, membership, created_at, updated_at)
-                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                 discussion_allowed, linked_chat_id, membership, created_at, updated_at)
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
                 ON CONFLICT(account_id, peer_type, peer_id) DO UPDATE SET
                     username = excluded.username,
                     status = excluded.status,
                     language = excluded.language,
                     topics = excluded.topics,
                     discussion_allowed = excluded.discussion_allowed,
+                    linked_chat_id = excluded.linked_chat_id,
                     membership = excluded.membership,
                     updated_at = excluded.updated_at
                 """,
@@ -1280,6 +1285,7 @@ class WarmupTargetRepository:
                     target.language,
                     json.dumps(target.topics, ensure_ascii=False),
                     int(target.discussion_allowed),
+                    target.linked_chat_id,
                     target.membership,
                     _now(),
                     _now(),

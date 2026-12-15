@@ -187,6 +187,12 @@ class KsGoClient:
         channel = result.get("channel") or {}
         if not channel or channel.get("forbidden"):
             return None
+        full_channel = result.get("full_channel") or {}
+        if full_channel.get("linked_chat_id"):
+            channel["linked_chat_id"] = int(full_channel["linked_chat_id"])
+        raw = channel.get("raw") or {}
+        if raw.get("access_hash") and not channel.get("access_hash"):
+            channel["access_hash"] = raw["access_hash"]
         return channel
 
     async def read_history_task(

@@ -457,6 +457,7 @@ class FullWarmupRuntime:
                             "username": username,
                             "peer_id": int(channel["id"]),
                             "peer_type": "channel",
+                            "linked_chat_id": channel.get("linked_chat_id"),
                         }
                     )
                 else:
@@ -509,6 +510,7 @@ class FullWarmupRuntime:
                         account_id=account_id,
                         peer_id=candidate["peer_id"],
                         peer_type=candidate["peer_type"],
+                        linked_chat_id=candidate.get("linked_chat_id"),
                         username=candidate["username"],
                         status="ELIGIBLE",
                         language="ru",
@@ -648,6 +650,7 @@ class FullWarmupRuntime:
             "topics": target.topics,
             "language": target.language,
             "discussion_allowed": target.discussion_allowed,
+            "linked_chat_id": target.linked_chat_id,
             "membership": target.membership,
         }
 
@@ -909,14 +912,18 @@ class FullWarmupRuntime:
             await self._reject_target(episode, target)
 
         if outcome == WarmupActionOutcome.SUCCEEDED:
-            if definition.action_class == WarmupActionClass.BG_JOIN and target.get("target_id"):
+            if definition.action_class == WarmupActionClass.BG_JOIN and target.get("target_id") and not target.get("linked_chat_id"):
                 joined_target = await self.targets.get_by_peer(
                     account_id=episode.account_id,
                     peer_type=target.get("peer_type", "channel"),
                     peer_id=int(target["peer_id"]),
                 )
-                joined_target.membership = "joined"
-                joined_target.status = "ELIGIBLE"
+                if result.get("joined") or result.get("already_member"):
+                    joined_target.membership = "joined"
+                    joined_target.status = "ELIGIBLE"
+                elif result.get("request_pending"):
+                    joined_target.membership = "join_pending"
+                    joined_target.status = "PENDING"
                 joined_target.updated_at = datetime.now(UTC)
                 await self.targets.upsert(joined_target)
                 logger.info(
@@ -1060,6 +1067,14 @@ class FullWarmupRuntime:
                     )
             except KsGoError:
                 return fresh
+            if fresh.get("linked_chat_id"):
+                async with KsGoClient() as client:
+                    dialogs = await client.list_dialogs(int(account["session_id"]))
+                fresh["discussion_allowed"] = any(
+                    (dialog.get("target") or {}).get("peer", {}).get("id") == int(fresh["linked_chat_id"])
+                    and (dialog.get("status") or {}).get("kind") == "member"
+                    for dialog in dialogs
+                )
             requested_id = fresh.get("message_id")
             if requested_id is not None:
                 selected = next(

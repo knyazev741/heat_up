@@ -272,7 +272,7 @@ async def test_ks_go_channel_resolution_preserves_real_peer_id(sqlite_db, monkey
 
     monkeypatch.setattr(runtime_module, "KsGoClient", lambda: FakeKsGoClient())
     resolved = await runtime._verify_channels(42, ["@pythonlib"])
-    assert resolved == [{"username": "@pythonlib", "peer_id": 1006503122, "peer_type": "channel"}]
+    assert resolved == [{"username": "@pythonlib", "peer_id": 1006503122, "peer_type": "channel", "linked_chat_id": None}]
 
 
 @pytest.mark.asyncio
@@ -351,3 +351,39 @@ async def test_fresh_target_selects_requested_message_not_latest(sqlite_db, monk
     assert fresh["message_id"] == 12292
     assert "Silvia" in fresh["text"]
     assert not fresh.get("context_stale")
+
+
+
+@pytest.mark.asyncio
+async def test_linked_comment_requires_actual_discussion_membership(sqlite_db, monkeypatch) -> None:
+    runtime = _runtime()
+    monkeypatch.setattr(
+        runtime_module,
+        "get_account_by_id",
+        lambda _account_id: {"id": 42, "session_id": "1159", "provider": "ks_go"},
+    )
+
+    class FakeKsGoClient:
+        async def __aenter__(self):
+            return self
+
+        async def __aexit__(self, *_args):
+            return None
+
+        async def list_dialogs(self, account_id):
+            return [
+                {
+                    "target": {"peer": {"id": 2509548897, "type": "channel"}},
+                    "status": {"kind": "left"},
+                }
+            ]
+
+        async def get_chat_history(self, account_id, username, *, limit):
+            return [{"id": 12292, "text": "Nissan Silvia S15"}]
+
+    monkeypatch.setattr(runtime_module, "KsGoClient", lambda: FakeKsGoClient())
+    fresh = await runtime._fresh_target(
+        {"username": "@JDM_Live", "message_id": 12292, "linked_chat_id": 2509548897},
+        account_id=42,
+    )
+    assert fresh["discussion_allowed"] is False

@@ -235,6 +235,7 @@ class WarmupTarget(BaseModel):
     language: str | None = None
     topics: list[str] = pydantic.Field(default_factory=list)
     discussion_allowed: bool = False
+    linked_chat_id: int | None = None
     membership: str
     created_at: datetime
     updated_at: datetime
