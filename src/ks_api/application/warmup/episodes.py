@@ -225,7 +225,8 @@ class AdmitWarmupActionUseCase:
         )
         self._capabilities.assert_allowed(mode, action_class)
         peer_key = (
-            target.get("peer_id")
+            target.get("linked_chat_id")
+            or target.get("peer_id")
             or target.get("username")
             or target.get("peer", {}).get("id")
             or "unknown"
