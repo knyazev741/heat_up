@@ -4,7 +4,7 @@
 
 HitUp successfully performs `joinChat`, `getChatHistory`, `readHistory` and `sendReaction` through KS GO.
 
-A channel comment is a different operation. Both `sendMessage` and `sendMessageAndWaitReply` currently return `CHAT_ADMIN_REQUIRED` for a normal member, even when:
+A channel comment is a different operation. `sendMessage`, `sendMessageAndWaitReply`, and a direct `sendComment` probe currently return `CHAT_ADMIN_REQUIRED` for a normal member, even when:
 
 - linked discussion membership is `kind=member`;
 - `send_plain` and `send_messages` are allowed;
