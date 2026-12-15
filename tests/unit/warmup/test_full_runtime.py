@@ -387,3 +387,52 @@ async def test_linked_comment_requires_actual_discussion_membership(sqlite_db, m
         account_id=42,
     )
     assert fresh["discussion_allowed"] is False
+
+
+@pytest.mark.asyncio
+async def test_linked_comment_denied_when_send_plain_is_forbidden(sqlite_db, monkeypatch) -> None:
+    runtime = _runtime()
+    monkeypatch.setattr(
+        runtime_module,
+        "get_account_by_id",
+        lambda _account_id: {"id": 42, "session_id": "1163", "provider": "ks_go"},
+    )
+
+    class FakeKsGoClient:
+        async def __aenter__(self):
+            return self
+
+        async def __aexit__(self, *_args):
+            return None
+
+        async def list_dialogs(self, account_id):
+            return [
+                {
+                    "target": {"peer": {"id": 1474709265, "access_hash": "hash"}},
+                    "status": {"kind": "member"},
+                }
+            ]
+
+        async def run_task(self, account_id, method, payload, **kwargs):
+            assert method == "getFullChannel"
+            return {
+                "result": {
+                    "channel": {
+                        "raw": {
+                            "default_banned_rights": {"send_plain": True},
+                            "banned_rights": {},
+                        }
+                    }
+                }
+            }
+
+        async def get_chat_history(self, account_id, username, *, limit):
+            return [{"id": 3636, "text": "post"}]
+
+    monkeypatch.setattr(runtime_module, "KsGoClient", lambda: FakeKsGoClient())
+    fresh = await runtime._fresh_target(
+        {"username": "@pxldevil", "message_id": 3636, "linked_chat_id": 1474709265},
+        account_id=42,
+    )
+    assert fresh["discussion_allowed"] is False
+    assert fresh["discussion_block_reason"] == "default_banned_rights:text_restricted"

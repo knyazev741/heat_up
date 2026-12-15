@@ -1070,11 +1070,41 @@ class FullWarmupRuntime:
             if fresh.get("linked_chat_id"):
                 async with KsGoClient() as client:
                     dialogs = await client.list_dialogs(int(account["session_id"]))
-                fresh["discussion_allowed"] = any(
-                    (dialog.get("target") or {}).get("peer", {}).get("id") == int(fresh["linked_chat_id"])
-                    and (dialog.get("status") or {}).get("kind") == "member"
-                    for dialog in dialogs
-                )
+                    linked_dialog = next(
+                        (
+                            dialog
+                            for dialog in dialogs
+                            if (dialog.get("target") or {}).get("peer", {}).get("id")
+                            == int(fresh["linked_chat_id"])
+                        ),
+                        None,
+                    )
+                is_member = bool(linked_dialog and (linked_dialog.get("status") or {}).get("kind") == "member")
+                fresh["discussion_allowed"] = is_member
+                if linked_dialog:
+                    linked_peer = (linked_dialog.get("target") or {}).get("peer") or {}
+                    fresh["linked_chat_access_hash"] = linked_peer.get("access_hash")
+                    if is_member and linked_peer.get("access_hash"):
+                        details = await client.run_task(
+                            int(account["session_id"]),
+                            "getFullChannel",
+                            {
+                                "target": {
+                                    "peer": {
+                                        "id": int(fresh["linked_chat_id"]),
+                                        "type": "channel",
+                                        "access_hash": linked_peer["access_hash"],
+                                    }
+                                }
+                            },
+                            timeout=120,
+                        )
+                        raw = (details.get("result") or {}).get("channel", {}).get("raw") or {}
+                        for field in ("banned_rights", "default_banned_rights"):
+                            rights = raw.get(field) or {}
+                            if rights.get("send_plain") or rights.get("send_messages"):
+                                fresh["discussion_allowed"] = False
+                                fresh["discussion_block_reason"] = f"{field}:text_restricted"
             requested_id = fresh.get("message_id")
             if requested_id is not None:
                 selected = next(
