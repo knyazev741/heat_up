@@ -48,6 +48,7 @@ class _CommentClient:
         self.payload = None
 
     async def run_task(self, account_id, method, payload, **kwargs):
+        self.method = method
         self.payload = payload
         return {"id": "comment-task-4", "result": {"sent": True, "message_id": 99}}
 
@@ -95,3 +96,34 @@ async def test_join_linked_discussion_uses_peer_identity() -> None:
     )
     assert result["joined"] is True
     assert result["_ks_go_task_uuid"] == "join-task-3"
+
+
+
+class _AdminRequiredClient:
+    async def __aenter__(self):
+        return self
+
+    async def __aexit__(self, *_args):
+        return None
+
+    async def run_task(self, account_id, method, payload, **kwargs):
+        from ks_go_client import KsGoError
+
+        raise KsGoError("task_failed:{'error': {'code': 400, 'type': 'CHAT_ADMIN_REQUIRED'}}")
+
+
+@pytest.mark.asyncio
+async def test_admin_required_is_terminal_failure_without_retry(monkeypatch) -> None:
+    from ks_go_executor import execute
+
+    monkeypatch.setattr("ks_go_executor.KsGoClient", lambda: _AdminRequiredClient())
+
+    result = await execute(
+        "send_comment",
+        account_id=1159,
+        username="@habr_com",
+        target={"message_id": 70282, "linked_chat_id": 1493249585},
+        text="Контекстный комментарий",
+    )
+    assert result["error_type"] == "KS_GO_TASK"
+    assert "CHAT_ADMIN_REQUIRED" in result["error"]
