@@ -2,7 +2,7 @@
 
 ## Статус
 
-HitUp `main` содержит полный контур утверждённой логики в `warmup_runtime.py`, `warmup_sqlite.py` и approved domain modules. Production image — `heat_up:2c7a5b9` с новой современной domain-only админкой, OpenAI-compatible fallback и `WARMUP_ONLY_ENROLL` guard.
+HitUp `main` содержит полный контур утверждённой логики в `warmup_runtime.py`, `warmup_sqlite.py` и approved domain modules. Production image — `heat_up:49cfdc3` с новой современной domain-only админкой, OpenAI-compatible fallback и `WARMUP_ONLY_ENROLL` guard.
 
 Это реализация логики, а не доказательство эффективности или внешней несвязываемости аккаунтов.
 
@@ -48,11 +48,15 @@ WARMUP_ORDER_COEXISTENCE=exclusive
 
 ## Фактические проверки
 
-- **155/155 offline tests** в полном наборе, включая domain dashboard, fallback и warmup-only enrollment.
+- **165/165 offline tests** в полном наборе, включая domain dashboard, fallback и warmup-only enrollment.
 - **49/49 MBT traces** через реальные domain services.
-- Production read cycle: `evaluate_target → completed`, Action `succeeded`.
+- Production read cycle: `evaluate_target → completed`, Action `succeeded`; настоящие `message_id` и KS GO `task_uuid` сохраняются.
+- Production reaction: аккаунт 743 / `@Anna_akinina`, пост 3403, `outcome=succeeded`, task UUID сохранён.
+- 15 аккаунтов перенесены на отдельного warmup-only владельца; активных broadcast jobs — 0, прежний клиент не видит их для назначения.
+- Дубликаты активных каналов между аккаунтами устранены миграцией; `DUPLICATE_ACTIVE=0`, schema version 2.
 - Production writer: `stale_context_after_writer` при появлении нового поста во время генерации. Это корректный NOOP, а не отправка устаревшего контекста.
-- Live `search_agent`: тематические Python/Telegram каналы с реальными usernames и score. Через dashboard UI найдены `@pythonlib`, `@anothertechrock`, `@skachac`.
+- Live discovery через self-hosted SearXNG: тематические Python/Telegram каналы с реальными usernames и score; Google quota не требуется.
+- Dashboard: per-account метрики чтения, joins и NOOP за 24 часа; мобильный layout на 390px проверен.
 - Dashboard login, все разделы и мобильный layout на 390px проверены через Playwright; overflow отсутствует. Новая версия включает sidebar, execution pulse, hero metrics и mobile drawer.
 - Active Episode uniqueness, Handoff drain, one-shot comment, UNKNOWN recovery и CAS проверены на реальном SQLite.
 
