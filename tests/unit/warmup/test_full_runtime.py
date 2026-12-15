@@ -318,3 +318,36 @@ async def test_future_episode_cannot_run_early(sqlite_db) -> None:
     assert current.state.value == "scheduled"
     with sqlite_db.get_db_connection() as conn:
         assert conn.execute("SELECT COUNT(*) FROM warmup_action_records").fetchone()[0] == 0
+
+
+@pytest.mark.asyncio
+async def test_fresh_target_selects_requested_message_not_latest(sqlite_db, monkeypatch) -> None:
+    runtime = _runtime()
+    monkeypatch.setattr(
+        runtime_module,
+        "get_account_by_id",
+        lambda _account_id: {"id": 42, "session_id": "1166", "provider": "ks_go"},
+    )
+
+    class FakeKsGoClient:
+        async def __aenter__(self):
+            return self
+
+        async def __aexit__(self, *_args):
+            return None
+
+        async def get_chat_history(self, account_id, username, *, limit):
+            assert limit == 20
+            return [
+                {"id": 12295, "text": "❤️"},
+                {"id": 12292, "text": "Nissan Silvia S15 — подробный пост"},
+            ]
+
+    monkeypatch.setattr(runtime_module, "KsGoClient", lambda: FakeKsGoClient())
+    fresh = await runtime._fresh_target(
+        {"username": "@JDM_Live", "message_id": 12292},
+        account_id=42,
+    )
+    assert fresh["message_id"] == 12292
+    assert "Silvia" in fresh["text"]
+    assert not fresh.get("context_stale")

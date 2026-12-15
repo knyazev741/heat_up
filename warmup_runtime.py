@@ -693,7 +693,7 @@ class FullWarmupRuntime:
             return
 
         target = await self._fresh_target(episode.target, account_id=episode.account_id)
-        if not self._preconditions(definition, target):
+        if target.get("context_stale") or not self._preconditions(definition, target):
             await MarkWarmupEpisodeNoopUseCase(episodes=self.episodes).execute(
                 episode_uuid=episode_uuid,
                 reason="context_or_knowledge_missing",
@@ -1056,11 +1056,27 @@ class FullWarmupRuntime:
             try:
                 async with KsGoClient() as client:
                     messages = await client.get_chat_history(
-                        int(account["session_id"]), fresh["username"], limit=1
+                        int(account["session_id"]), fresh["username"], limit=20
                     )
             except KsGoError:
                 return fresh
-            if messages:
+            requested_id = fresh.get("message_id")
+            if requested_id is not None:
+                selected = next(
+                    (message for message in messages if message.get("id") == requested_id),
+                    None,
+                )
+                if selected is None:
+                    fresh["context_stale"] = True
+                    return fresh
+                fresh.update(
+                    {
+                        "message_id": selected.get("id"),
+                        "text": str(selected.get("text") or selected.get("message") or "")[:280],
+                        "date": selected.get("date"),
+                    }
+                )
+            elif messages:
                 latest = max(messages, key=lambda item: item.get("id") or 0)
                 fresh.update(
                     {
