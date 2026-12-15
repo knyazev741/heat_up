@@ -41,3 +41,24 @@ async def test_join_action_contains_task_uuid() -> None:
     result = await join_chat(_MutationClient(), 1159, "@habr_com")
     assert result["joined"] is True
     assert result["_ks_go_task_uuid"] == "join-task-3"
+
+
+class _CommentClient:
+    def __init__(self):
+        self.payload = None
+
+    async def run_task(self, account_id, method, payload, **kwargs):
+        self.payload = payload
+        return {"id": "comment-task-4", "result": {"sent": True, "message_id": 99}}
+
+
+@pytest.mark.asyncio
+async def test_comment_uses_parsed_text_object() -> None:
+    from ks_go_executor import send_comment
+
+    client = _CommentClient()
+    result = await send_comment(client, 1159, "@JDM_Live", "Контекстный ответ", reply_to_msg_id=12292)
+    assert client.payload["text"] == {"text": "Контекстный ответ"}
+    assert client.payload["reply_to_msg_id"] == 12292
+    assert result["sent"] is True
+    assert result["_ks_go_task_uuid"] == "comment-task-4"

@@ -81,7 +81,8 @@ class KsGoClient:
                 "priority": priority,
             },
         )
-        response.raise_for_status()
+        if response.status_code >= 400:
+            raise KsGoError(f"task_create_{response.status_code}:{response.text[:300]}")
         return response.json()
 
     async def get_task(self, task_id: str) -> dict[str, Any]:
