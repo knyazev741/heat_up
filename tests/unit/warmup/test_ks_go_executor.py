@@ -62,3 +62,36 @@ async def test_comment_uses_parsed_text_object() -> None:
     assert client.payload["reply_to_msg_id"] == 12292
     assert result["sent"] is True
     assert result["_ks_go_task_uuid"] == "comment-task-4"
+
+
+@pytest.mark.asyncio
+async def test_linked_discussion_uses_peer_and_top_message() -> None:
+    from ks_go_executor import send_comment
+
+    client = _CommentClient()
+    result = await send_comment(
+        client,
+        1159,
+        "@JDM_Live",
+        "Контекстный ответ",
+        target={"message_id": 12286, "linked_chat_id": 2509548897},
+    )
+    assert client.payload["target"] == {
+        "peer": {"id": 2509548897, "type": "channel"}
+    }
+    assert client.payload["top_msg_id"] == 12286
+    assert "reply_to_msg_id" not in client.payload
+    assert result["linked_chat_id"] == 2509548897
+
+
+@pytest.mark.asyncio
+async def test_join_linked_discussion_uses_peer_identity() -> None:
+    client = _MutationClient()
+    result = await join_chat(
+        client,
+        1159,
+        "@JDM_Live",
+        target={"linked_chat_id": 2509548897},
+    )
+    assert result["joined"] is True
+    assert result["_ks_go_task_uuid"] == "join-task-3"

@@ -73,8 +73,19 @@ async def view_profile(client: KsGoClient, account_id: int, username: str) -> di
     return {"status": "completed", "messages_read": 0, "has_about": bool(about), "_ks_go_task_uuid": str(task.get("id") or "")}
 
 
-async def join_chat(client: KsGoClient, account_id: int, username: str) -> dict[str, Any]:
-    task = await client.run_task(account_id, "joinChat", {"target": _target(username)})
+async def join_chat(
+    client: KsGoClient,
+    account_id: int,
+    username: str,
+    target: dict[str, Any] | None = None,
+) -> dict[str, Any]:
+    target = target or {}
+    linked_chat_id = target.get("linked_chat_id")
+    if linked_chat_id:
+        join_target = {"peer": {"id": int(linked_chat_id), "type": "channel"}}
+    else:
+        join_target = _target(username)
+    task = await client.run_task(account_id, "joinChat", {"target": join_target})
     result = task.get("result") or {}
     return {
         "status": "completed",
@@ -118,10 +129,23 @@ async def send_comment(
     text: str,
     *,
     reply_to_msg_id: int | None = None,
+    target: dict[str, Any] | None = None,
 ) -> dict[str, Any]:
-    payload: dict[str, Any] = {"target": _target(username), "text": {"text": text}}
-    if reply_to_msg_id:
-        payload["reply_to_msg_id"] = int(reply_to_msg_id)
+    target = target or {}
+    linked_chat_id = target.get("linked_chat_id")
+    if linked_chat_id:
+        peer: dict[str, Any] = {"id": int(linked_chat_id), "type": "channel"}
+        if target.get("linked_chat_access_hash"):
+            peer["access_hash"] = target["linked_chat_access_hash"]
+        payload: dict[str, Any] = {
+            "target": {"peer": peer},
+            "top_msg_id": int(target["message_id"]),
+            "text": {"text": text},
+        }
+    else:
+        payload = {"target": _target(username), "text": {"text": text}}
+        if reply_to_msg_id:
+            payload["reply_to_msg_id"] = int(reply_to_msg_id)
     task = await client.run_task(account_id, "sendMessage", payload)
     result = task.get("result") or {}
     return {
@@ -129,6 +153,7 @@ async def send_comment(
         "sent": bool(result.get("sent")),
         "message_id": result.get("message_id"),
         "_ks_go_task_uuid": str(task.get("id") or ""),
+        "linked_chat_id": linked_chat_id,
     }
 
 
@@ -149,7 +174,7 @@ async def execute(
             if action_class == "view_profile":
                 return await view_profile(client, account_id, username)
             if action_class == "join_channel":
-                return await join_chat(client, account_id, username)
+                return await join_chat(client, account_id, username, target)
             if action_class == "leave_channel":
                 return await leave_chat(client, account_id, username)
             if action_class == "send_reaction":
