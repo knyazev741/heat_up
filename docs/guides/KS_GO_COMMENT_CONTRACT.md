@@ -13,6 +13,14 @@ A channel comment is a different operation. `sendMessage`, `sendMessageAndWaitRe
 
 This is not solved by using the parent channel username or by adding `top_msg_id`.
 
+## Additional diagnostic evidence
+
+A plain message to the linked Habr discussion was accepted (`sent=true`) with the same account, peer and access hash. Therefore the account is allowed to write there.
+
+Reply attempts to the discussion root and to an ordinary user message returned `CHAT_WRITE_FORBIDDEN`. An explicit `comment_to` field returned HTTP 422 with `unexpected property: body.task.payload.comment_to`.
+
+So the failing part is specifically the reply/comment operation, not basic membership or ordinary message sending.
+
 ## Required task contract
 
 Expose a dedicated `sendComment` task (or an equivalent `comment_to` parameter in an existing task):
