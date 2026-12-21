@@ -536,6 +536,7 @@ class FullWarmupRuntime:
             "language": target.language,
             "membership": target.membership,
             "discussion_allowed": target.discussion_allowed,
+            "linked_chat_id": target.linked_chat_id,
         }
 
     async def _plan_next(self, *, account_id: int, now: datetime) -> None:
@@ -1067,6 +1068,36 @@ class FullWarmupRuntime:
                     )
             except KsGoError:
                 return fresh
+            if not fresh.get("linked_chat_id") and fresh.get("peer_type") == "channel":
+                try:
+                    async with KsGoClient() as client:
+                        channel = await client.resolve_channel(
+                            int(account["session_id"]), fresh["username"]
+                        )
+                except (KsGoError, httpx.HTTPError):
+                    channel = None
+                linked_chat_id = (
+                    int(channel["linked_chat_id"])
+                    if channel and channel.get("linked_chat_id")
+                    else None
+                )
+                if linked_chat_id:
+                    fresh["linked_chat_id"] = linked_chat_id
+                    if fresh.get("target_id"):
+                        try:
+                            stored = await self.targets.get_by_peer(
+                                account_id=account_id,
+                                peer_type=fresh.get("peer_type", "channel"),
+                                peer_id=int(fresh["peer_id"]),
+                            )
+                            if stored.linked_chat_id != linked_chat_id:
+                                stored.linked_chat_id = linked_chat_id
+                                stored.updated_at = datetime.now(UTC)
+                                await self.targets.upsert(stored)
+                        except Exception:
+                            logger.warning(
+                                "failed to persist linked_chat_id for %s", account_id
+                            )
             if fresh.get("linked_chat_id"):
                 async with KsGoClient() as client:
                     dialogs = await client.list_dialogs(int(account["session_id"]))
