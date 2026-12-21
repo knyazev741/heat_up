@@ -189,6 +189,7 @@ async def execute(
                     username,
                     text or "",
                     reply_to_msg_id=target.get("message_id") or target.get("incoming_message_id"),
+                    target=target,
                 )
         except KsGoError as exc:
             return {"error": str(exc), "error_type": "KS_GO_TASK"}
