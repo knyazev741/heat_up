@@ -84,6 +84,32 @@ async def test_linked_discussion_uses_peer_and_top_message() -> None:
 
 
 @pytest.mark.asyncio
+async def test_execute_dispatch_passes_linked_target_to_comment(monkeypatch) -> None:
+    from ks_go_executor import execute
+
+    client = _CommentClient()
+
+    class ContextClient:
+        async def __aenter__(self):
+            return client
+
+        async def __aexit__(self, *_args):
+            return None
+
+    monkeypatch.setattr("ks_go_executor.KsGoClient", lambda: ContextClient())
+    result = await execute(
+        "send_comment",
+        account_id=1159,
+        username="@JDM_Live",
+        target={"message_id": 12286, "linked_chat_id": 2509548897},
+        text="Контекстный ответ",
+    )
+    assert client.payload["comment_to"] == 12286
+    assert "reply_to_msg_id" not in client.payload
+    assert result["message_id"] == 99
+
+
+@pytest.mark.asyncio
 async def test_join_linked_discussion_uses_peer_identity() -> None:
     client = _MutationClient()
     result = await join_chat(
