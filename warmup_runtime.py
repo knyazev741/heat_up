@@ -757,7 +757,9 @@ class FullWarmupRuntime:
                     reason="writer_abstain",
                 )
                 return
-            text = validate_writer_text(text, language=target.get("language"))
+            text = validate_writer_text(
+                text, language=target.get("language"), goal=episode.goal
+            )
             if text is None or await self.actions.text_used(account_id=episode.account_id, text=text):
                 await MarkWarmupEpisodeNoopUseCase(episodes=self.episodes).execute(
                     episode_uuid=episode_uuid,

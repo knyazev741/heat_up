@@ -16,14 +16,26 @@ def normalize_text(text: str) -> str:
     return " ".join(unicodedata.normalize("NFKC", text).split()).strip()
 
 
-def validate_writer_text(text: str | None, *, language: str | None) -> str | None:
+def validate_writer_text(
+    text: str | None, *, language: str | None, goal: str | None = None
+) -> str | None:
     if not text:
         return None
     normalized = normalize_text(text)
-    if not normalized or len(normalized) > 280:
+    limit = 40 if goal == "comment_on_post" else 280
+    if not normalized or len(normalized) > limit:
         return None
     if _URL.search(normalized) or _PERSONAL_CLAIMS.search(normalized):
         return None
+    if goal == "comment_on_post":
+        normalized = normalized.rstrip("!.").strip()
+        words = normalized.split()
+        if not 1 <= len(words) <= 2:
+            return None
+        if not re.fullmatch(
+            r"[A-Za-zА-Яа-яЁё0-9-]+(?: [A-Za-zА-Яа-яЁё0-9-]+)?", normalized
+        ):
+            return None
     if language == "ru" and normalized:
         cyrillic = sum(1 for char in normalized if "а" <= char.lower() <= "я" or char.lower() == "ё")
         if cyrillic / len(normalized) < 0.10:

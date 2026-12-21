@@ -199,14 +199,26 @@ class OpenAIWriter:
         )
 
     async def write(self, request: WritingRequest) -> str | None:
+        if request.goal == "comment_on_post":
+            system_content = (
+                "Write one very short casual reaction in the target language to the supplied post. "
+                "Return exactly 1-2 lowercase words, no punctuation, no emoji, no explanation. "
+                "It must sound like a real user's quick reaction, not a summary, compliment or fact. "
+                "Examples: огонь, супер, круто, прикольно, интересно, согласен, да, вкусно, поздравляю, жесть; "
+                "nice, cool, wow. "
+                "No advertising, links, personal claims, questions or invented experience. "
+                "Return ABSTAIN if no natural short reaction is possible."
+            )
+        else:
+            system_content = (
+                "Write one short human message in the target language, grounded only in the supplied context. "
+                "No advertising, links, personal claims, follow-up questions or invented experience. "
+                "Return ABSTAIN when the context is insufficient."
+            )
         messages = [
             {
                 "role": "system",
-                "content": (
-                    "Write one short human message in the target language, grounded only in the supplied context. "
-                    "No advertising, links, personal claims, follow-up questions or invented experience. "
-                    "Return ABSTAIN when the context is insufficient."
-                ),
+                "content": system_content,
             },
             {
                 "role": "user",

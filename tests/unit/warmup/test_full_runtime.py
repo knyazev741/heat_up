@@ -119,7 +119,7 @@ async def test_full_runtime_read_cycle_persists_action_and_observation(sqlite_db
 async def test_community_comment_with_zero_work_fence_marks_one_shot(sqlite_db) -> None:
     runtime = _runtime()
     runtime._writer = AsyncMock()
-    runtime._writer.write = AsyncMock(return_value="Короткий контекстный ответ")
+    runtime._writer.write = AsyncMock(return_value="огонь")
     runtime.telegram.send_reply = AsyncMock(
         return_value={"success": True, "message_id": 99}
     )
@@ -177,7 +177,7 @@ async def test_full_runtime_shared_comment_is_one_shot(sqlite_db, monkeypatch) -
         goal="comment_on_post",
     )
     runtime._writer = AsyncMock()
-    runtime._writer.write = AsyncMock(return_value="Короткий контекстный ответ")
+    runtime._writer.write = AsyncMock(return_value="огонь")
     runtime.telegram.send_reply = AsyncMock(return_value={"success": True, "message_id": 99})
     await _target(42)
     runtime.telegram.get_chat_history = AsyncMock(

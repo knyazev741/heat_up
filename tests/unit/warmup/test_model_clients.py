@@ -70,3 +70,33 @@ async def test_writer_abstain_prevents_public_text() -> None:
     )
 
     assert await writer.write(WritingRequest(request_id="w2", goal="comment", context_hash="hash", snapshot={}, style="plain")) is None
+
+
+@pytest.mark.asyncio
+async def test_writer_comment_on_post_uses_short_reaction_prompt() -> None:
+    seen = []
+
+    async def handler(request: httpx.Request) -> httpx.Response:
+        payload = json.loads(request.content)
+        seen.append(payload)
+        return httpx.Response(200, json={"choices": [{"message": {"content": "огонь"}}]})
+
+    writer = OpenAIWriter(
+        profile=model_assignment_from_env(WarmupModelSettings()).writer,
+        base_url="http://writer.test",
+        api_key="writer-key",
+        transport=httpx.MockTransport(handler),
+    )
+    text = await writer.write(
+        WritingRequest(
+            request_id="short-1",
+            goal="comment_on_post",
+            context_hash="hash",
+            snapshot={"text": "Пост про новый релиз"},
+            style="plain",
+        )
+    )
+    assert text == "огонь"
+    system_prompt = seen[0]["messages"][0]["content"]
+    assert "1-2 lowercase words" in system_prompt
+    assert "no punctuation" in system_prompt
