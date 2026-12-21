@@ -336,6 +336,9 @@ async def test_fresh_target_selects_requested_message_not_latest(sqlite_db, monk
         async def __aexit__(self, *_args):
             return None
 
+        async def resolve_channel(self, account_id, username):
+            return None
+
         async def get_chat_history(self, account_id, username, *, limit):
             assert limit == 20
             return [
@@ -351,6 +354,91 @@ async def test_fresh_target_selects_requested_message_not_latest(sqlite_db, monk
     assert fresh["message_id"] == 12292
     assert "Silvia" in fresh["text"]
     assert not fresh.get("context_stale")
+
+
+def test_target_dict_preserves_linked_chat_id() -> None:
+    runtime = _runtime()
+    target = WarmupTarget(
+        id=1,
+        account_id=42,
+        peer_id=100,
+        peer_type="channel",
+        username="@linked",
+        status="ELIGIBLE",
+        membership="joined",
+        linked_chat_id=1493249585,
+        created_at=NOW,
+        updated_at=NOW,
+    )
+    assert runtime._target_dict(target)["linked_chat_id"] == 1493249585
+
+
+@pytest.mark.asyncio
+async def test_fresh_target_resolves_and_persists_linked_chat_id(sqlite_db, monkeypatch) -> None:
+    runtime = _runtime()
+    await _target(42)
+    stored = await runtime.targets.get_by_peer(
+        account_id=42, peer_type="channel", peer_id=100
+    )
+    stored.linked_chat_id = None
+    await runtime.targets.upsert(stored)
+    monkeypatch.setattr(
+        runtime_module,
+        "get_account_by_id",
+        lambda _account_id: {"id": 42, "session_id": "1167", "provider": "ks_go"},
+    )
+
+    class FakeKsGoClient:
+        async def __aenter__(self):
+            return self
+
+        async def __aexit__(self, *_args):
+            return None
+
+        async def get_chat_history(self, account_id, username, *, limit):
+            return []
+
+        async def resolve_channel(self, account_id, username):
+            return {"id": 100, "is_broadcast": True, "linked_chat_id": 2509548897}
+
+        async def list_dialogs(self, account_id):
+            return [
+                {
+                    "target": {
+                        "peer": {
+                            "id": 2509548897,
+                            "type": "channel",
+                            "access_hash": "hash",
+                        }
+                    },
+                    "status": {"kind": "member"},
+                }
+            ]
+
+        async def run_task(self, account_id, method, payload, **kwargs):
+            assert method == "getFullChannel"
+            return {
+                "result": {
+                    "channel": {
+                        "raw": {
+                            "banned_rights": {},
+                            "default_banned_rights": {},
+                        }
+                    }
+                }
+            }
+
+    monkeypatch.setattr(runtime_module, "KsGoClient", lambda: FakeKsGoClient())
+    fresh = await runtime._fresh_target(
+        {"target_id": stored.id, "peer_id": 100, "peer_type": "channel", "username": "@runtime"},
+        account_id=42,
+    )
+    assert fresh["linked_chat_id"] == 2509548897
+    assert fresh["discussion_allowed"] is True
+    persisted = await runtime.targets.get_by_peer(
+        account_id=42, peer_type="channel", peer_id=100
+    )
+    assert persisted.linked_chat_id == 2509548897
 
 
 

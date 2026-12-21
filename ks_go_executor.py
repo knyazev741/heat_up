@@ -134,12 +134,9 @@ async def send_comment(
     target = target or {}
     linked_chat_id = target.get("linked_chat_id")
     if linked_chat_id:
-        peer: dict[str, Any] = {"id": int(linked_chat_id), "type": "channel"}
-        if target.get("linked_chat_access_hash"):
-            peer["access_hash"] = target["linked_chat_access_hash"]
         payload: dict[str, Any] = {
-            "target": {"peer": peer},
-            "top_msg_id": int(target["message_id"]),
+            "target": _target(username),
+            "comment_to": int(target["message_id"]),
             "text": {"text": text},
         }
     else:

@@ -77,10 +77,8 @@ async def test_linked_discussion_uses_peer_and_top_message() -> None:
         "Контекстный ответ",
         target={"message_id": 12286, "linked_chat_id": 2509548897},
     )
-    assert client.payload["target"] == {
-        "peer": {"id": 2509548897, "type": "channel"}
-    }
-    assert client.payload["top_msg_id"] == 12286
+    assert client.payload["target"] == {"domain": "JDM_Live"}
+    assert client.payload["comment_to"] == 12286
     assert "reply_to_msg_id" not in client.payload
     assert result["linked_chat_id"] == 2509548897
 
