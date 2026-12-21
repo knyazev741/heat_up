@@ -945,7 +945,7 @@ class FullWarmupRuntime:
                     peer_id=target["peer_id"],
                     topic_id=target.get("topic_id"),
                     root_message_id=target.get("thread_root_id") or target.get("incoming_message_id") or target["message_id"],
-                    thread_epoch=episode.work_fence,
+                    thread_epoch=max(1, episode.work_fence),
                     outgoing_message_id=result.get("message_id"),
                     context=target,
                 )
@@ -955,7 +955,7 @@ class FullWarmupRuntime:
                     peer_id=target["peer_id"],
                     topic_id=target.get("topic_id"),
                     root_message_id=target["message_id"],
-                    thread_epoch=episode.work_fence,
+                    thread_epoch=max(1, episode.work_fence),
                     outgoing_message_id=result.get("message_id"),
                     context=target,
                 )

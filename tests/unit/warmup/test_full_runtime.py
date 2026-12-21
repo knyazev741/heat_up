@@ -14,6 +14,7 @@ from ks_api.application.warmup.episodes import PlanWarmupEpisodeUseCase
 from config import settings
 from ks_core.schema.warmup import (
     BehaviorPlan,
+    ScenarioMode,
     WarmupActionOutcome,
     WarmupExperimentArm,
     WarmupHealth,
@@ -112,6 +113,50 @@ async def test_full_runtime_read_cycle_persists_action_and_observation(sqlite_db
     assert episode["state"] == "completed"
     assert observation == 1
     assert (await runtime.subscriptions.list(account_id=42))[0]["peer_id"] == 100
+
+
+@pytest.mark.asyncio
+async def test_community_comment_with_zero_work_fence_marks_one_shot(sqlite_db) -> None:
+    runtime = _runtime()
+    runtime._writer = AsyncMock()
+    runtime._writer.write = AsyncMock(return_value="Короткий контекстный ответ")
+    runtime.telegram.send_reply = AsyncMock(
+        return_value={"success": True, "message_id": 99}
+    )
+    await _target(42)
+    stored = await runtime.targets.get_by_peer(
+        account_id=42, peer_type="channel", peer_id=100
+    )
+    target = runtime._target_dict(stored)
+    target.update({"message_id": 55, "text": "context post"})
+    program = await runtime._ensure_program(42)
+    now = datetime.now(UTC)
+    episode = await PlanWarmupEpisodeUseCase(
+        programs=runtime.programs,
+        episodes=runtime.episodes,
+        planner=runtime._planner_client(),
+        experiment=runtime._experiment,
+    ).execute(
+        account_id=42,
+        goal="comment_on_post",
+        planned_start=now,
+        planned_end=now + timedelta(minutes=30),
+        expected_work_fence=program.work_fence,
+        target=target,
+        operation_id="community-comment-zero-fence",
+        mode_override=ScenarioMode.COMMUNITY,
+    )
+    await runtime._run_episode(episode.episode_uuid, now=now + timedelta(minutes=1))
+
+    runtime.telegram.send_reply.assert_awaited_once()
+    current = await runtime.episodes.get_or_raise(episode.episode_uuid)
+    assert current.state.value == "completed"
+    with sqlite_db.get_db_connection() as conn:
+        row = conn.execute(
+            "SELECT state, thread_epoch FROM warmup_conversations"
+        ).fetchone()
+    assert row[0] == "ONE_SHOT_COMPLETE"
+    assert row[1] == 1
 
 
 @pytest.mark.asyncio
