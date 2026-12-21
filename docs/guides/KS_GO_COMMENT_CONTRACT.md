@@ -1,47 +1,19 @@
-# KS GO channel-comment contract required by HitUp
+# KS GO channel-comment contract (implemented)
 
-## Verified evidence
+## Current support
 
-HitUp successfully performs `joinChat`, `getChatHistory`, `readHistory` and `sendReaction` through KS GO.
-
-A channel comment is a different operation. `sendMessage`, `sendMessageAndWaitReply`, and a direct `sendComment` probe currently return `CHAT_ADMIN_REQUIRED` for a normal member, even when:
-
-- linked discussion membership is `kind=member`;
-- `send_plain` and `send_messages` are allowed;
-- `slowmode_enabled=false`;
-- the linked peer includes its real `access_hash`.
-
-This is not solved by using the parent channel username or by adding `top_msg_id`.
-
-## Additional diagnostic evidence
-
-A plain message to the linked Habr discussion was accepted (`sent=true`) with the same account, peer and access hash. Therefore the account is allowed to write there.
-
-Reply attempts to the discussion root and to an ordinary user message returned `CHAT_WRITE_FORBIDDEN`. An explicit `comment_to` field returned HTTP 422 with `unexpected property: body.task.payload.comment_to`.
-
-So the failing part is specifically the reply/comment operation, not basic membership or ordinary message sending.
-
-## Required task contract
-
-Expose a dedicated `sendComment` task (or an equivalent `comment_to` parameter in an existing task):
+`sendMessage` supports an optional `comment_to` field:
 
 ```json
 {
-  "account_id": 1159,
+  "request_id": "<uuid>",
+  "account_id": 1148,
   "task": {
-    "method": "sendComment",
+    "method": "sendMessage",
     "payload": {
-      "target": {
-        "peer": {
-          "id": 1493249585,
-          "type": "channel",
-          "access_hash": "<linked-discussion-access-hash>"
-        }
-      },
-      "top_msg_id": 70282,
-      "text": {
-        "text": "Контекстный комментарий"
-      }
+      "target": {"domain": "tsoikinrecipes"},
+      "comment_to": 455,
+      "text": {"text": "Контекстный комментарий"}
     }
   },
   "deadline_secs": 90,
@@ -49,20 +21,45 @@ Expose a dedicated `sendComment` task (or an equivalent `comment_to` parameter i
 }
 ```
 
-Semantics:
+The worker resolves the parent post to its linked discussion using
+`messages.getDiscussionMessage`, chooses the smallest message ID in the
+response (the thread root), and sends a normal `messages.sendMessage` reply to
+that root in the linked discussion peer.
 
-- `target.peer` is the linked discussion, not the parent broadcast channel.
-- `top_msg_id` is the parent channel post id.
-- The task posts a comment in the discussion thread for that post.
-- It must work for an ordinary joined member who is allowed to write in that discussion.
-- Return `message_id`, `sent`, and the task UUID.
-- On failure, return the underlying Telegram error type instead of a generic `CHAT_ADMIN_REQUIRED` when the real cause is a missing comment operation.
+## Verified evidence
 
-If the linked peer is not yet joined, resolve it through the normal KS GO dialog/join flow and return its access hash. Do not require channel administrator rights for a normal comment.
+- KS GO account `1148` (`@tsoikinrecipes`, post `455`):
+  `message_id=1441`, `sent=true`, task UUID
+  `01a297da-61c5-733f-96ba-62c3855afb94`.
+- The comment is visible in linked discussion `2535381795` as outgoing reply
+  to root `1393`.
+- KS GO account `1167` (`@habr_com`, post `70326`):
+  `message_id=246778`, outgoing reply to discussion root `246774`.
+- `request_id` is accepted by task creation and preserved in task identity.
 
-## HitUp behavior until this exists
+## Important implementation details
 
-- `CHAT_ADMIN_REQUIRED` is a terminal failed action, not a retryable transport error.
-- UNKNOWN is not retried blindly.
-- Comment Episodes are admitted only when membership and `send_plain`/`send_messages` permissions are confirmed.
-- Read, join, reaction and observation flows remain active.
+- `messages.getDiscussionMessage` returns messages in decreasing ID order.
+  The root is the **minimum** message ID, not `messages[0]` (Telethon uses
+  `min(r.messages, key=id)`).
+- HitUp sends `comment_to` with the **parent channel** as `target`; KS GO
+  resolves the linked peer and access hash itself.
+- HitUp stores/persists `linked_chat_id` on the target and verifies
+  `kind=member` plus `send_plain`/`send_messages` rights before commenting.
+- A successful comment records one-shot completion with
+  `thread_epoch = max(1, work_fence)` (warmup accounts can have `work_fence=0`).
+- `CHAT_ADMIN_REQUIRED`, `CHAT_WRITE_FORBIDDEN` and other Telegram errors
+  remain terminal failures; UNKNOWN is not retried blindly.
+- KS GO production worker deployment for this fix:
+  `pylakey/ks-worker:228-0.130.1-da93f172`.
+- HitUp production deployment: `heat_up:d6a0b63`.
+
+## Regression tests
+
+- `worker/gotd/client/discussion_message_test.go`:
+  lowest message ID is selected as discussion root.
+- `worker/gotd/client/comment_to_cases_test.go`: comment_to transport cases.
+- HitUp `tests/unit/warmup/test_ks_go_executor.py`: `comment_to` payload and
+  dispatch target propagation.
+- HitUp `tests/unit/warmup/test_full_runtime.py`: linked chat resolution,
+  permissions, and one-shot recording with zero work fence.
