@@ -339,6 +339,43 @@ async def test_account_with_one_joined_target_joins_second_candidate(sqlite_db) 
 
 
 @pytest.mark.asyncio
+async def test_join_marks_membership_even_with_linked_chat(sqlite_db) -> None:
+    runtime = _runtime()
+    await _target(42)
+    stored = await runtime.targets.get_by_peer(
+        account_id=42, peer_type="channel", peer_id=100
+    )
+    stored.linked_chat_id = 2509548897
+    stored.membership = "not_joined"
+    await runtime.targets.upsert(stored)
+    program = await runtime._ensure_program(42)
+    now = datetime.now(UTC)
+    episode = await PlanWarmupEpisodeUseCase(
+        programs=runtime.programs,
+        episodes=runtime.episodes,
+        planner=runtime._planner_client(),
+        experiment=runtime._experiment,
+    ).execute(
+        account_id=42,
+        goal="join_target",
+        planned_start=now,
+        planned_end=now + timedelta(minutes=30),
+        expected_work_fence=program.work_fence,
+        target=runtime._target_dict(stored),
+        mode_override=ScenarioMode.PASSIVE,
+    )
+    runtime._execute_action = AsyncMock(
+        return_value={"status": "completed", "joined": True, "already_member": False}
+    )
+    await runtime._run_episode(episode.episode_uuid, now=now + timedelta(minutes=1))
+
+    updated = await runtime.targets.get_by_peer(
+        account_id=42, peer_type="channel", peer_id=100
+    )
+    assert updated.membership == "joined"
+
+
+@pytest.mark.asyncio
 async def test_ks_go_channel_resolution_preserves_real_peer_id(sqlite_db, monkeypatch) -> None:
     runtime = _runtime()
     monkeypatch.setattr(

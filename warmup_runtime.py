@@ -921,7 +921,7 @@ class FullWarmupRuntime:
             await self._reject_target(episode, target)
 
         if outcome == WarmupActionOutcome.SUCCEEDED:
-            if definition.action_class == WarmupActionClass.BG_JOIN and target.get("target_id") and not target.get("linked_chat_id"):
+            if definition.action_class == WarmupActionClass.BG_JOIN and target.get("target_id"):
                 joined_target = await self.targets.get_by_peer(
                     account_id=episode.account_id,
                     peer_type=target.get("peer_type", "channel"),
