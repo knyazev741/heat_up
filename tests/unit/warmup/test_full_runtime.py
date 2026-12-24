@@ -208,7 +208,11 @@ async def test_full_runtime_shared_comment_is_one_shot(sqlite_db, monkeypatch) -
     program = await runtime.programs.get_or_raise(42)
     assert program.work_mode == WorkMode.PASSIVE_SHARED
     with sqlite_db.get_db_connection() as conn:
-        assert conn.execute("SELECT state FROM warmup_conversations").fetchone()[0] == "ONE_SHOT_COMPLETE"
+        row = conn.execute(
+            "SELECT state FROM warmup_conversations "
+            "WHERE root_message_id = 55 AND last_outgoing_id = 99 AND state = 'ONE_SHOT_COMPLETE'"
+        ).fetchone()
+    assert row is not None
 
 
 @pytest.mark.asyncio

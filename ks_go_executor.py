@@ -79,13 +79,9 @@ async def join_chat(
     username: str,
     target: dict[str, Any] | None = None,
 ) -> dict[str, Any]:
-    target = target or {}
-    linked_chat_id = target.get("linked_chat_id")
-    if linked_chat_id:
-        join_target = {"peer": {"id": int(linked_chat_id), "type": "channel"}}
-    else:
-        join_target = _target(username)
-    task = await client.run_task(account_id, "joinChat", {"target": join_target})
+    # Always join the channel by its username. linked_chat_id belongs to the
+    # discussion group and cannot be used as a stand-in for the channel join.
+    task = await client.run_task(account_id, "joinChat", {"target": _target(username)})
     result = task.get("result") or {}
     return {
         "status": "completed",

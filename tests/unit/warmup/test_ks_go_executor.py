@@ -22,6 +22,7 @@ class _HistoryClient:
 class _MutationClient:
     async def run_task(self, account_id, method, payload, **kwargs):
         assert method == "joinChat"
+        self.payload = payload
         return {
             "id": "join-task-3",
             "result": {"joined": True, "already_member": False},
@@ -110,7 +111,7 @@ async def test_execute_dispatch_passes_linked_target_to_comment(monkeypatch) -> 
 
 
 @pytest.mark.asyncio
-async def test_join_linked_discussion_uses_peer_identity() -> None:
+async def test_join_uses_channel_domain_even_with_linked_chat() -> None:
     client = _MutationClient()
     result = await join_chat(
         client,
@@ -118,6 +119,7 @@ async def test_join_linked_discussion_uses_peer_identity() -> None:
         "@JDM_Live",
         target={"linked_chat_id": 2509548897},
     )
+    assert client.payload["target"] == {"domain": "JDM_Live"}
     assert result["joined"] is True
     assert result["_ks_go_task_uuid"] == "join-task-3"
 
