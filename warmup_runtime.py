@@ -566,10 +566,16 @@ class FullWarmupRuntime:
         }.get(behavior.goal, behavior.goal)
         targets = await self._ensure_targets(account_id, program)
         joined = [item for item in targets if item.membership == "joined"]
-        candidates = [item for item in targets if item.membership != "joined"]
-        if not joined and candidates:
+        candidates = [item for item in targets if item.membership == "not_joined"]
+        if len(joined) < 2 and candidates:
             goal = "join_target"
             target = self._target_dict(candidates[0])
+        elif goal == "join_target" and candidates:
+            target = self._target_dict(candidates[0])
+        elif goal == "join_target":
+            goal = "read_updates"
+            eligible = joined or targets
+            target = self._target_candidate(eligible, behavior.behavior_id, epoch)
         else:
             eligible = joined or targets
             target = self._target_candidate(eligible, behavior.behavior_id, epoch)

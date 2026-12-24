@@ -77,13 +77,15 @@ def _runtime() -> FullWarmupRuntime:
     return runtime
 
 
-async def _target(account_id: int) -> None:
+async def _target(
+    account_id: int, *, peer_id: int = 100, username: str = "@runtime"
+) -> None:
     await WarmupTargetRepository().upsert(
         WarmupTarget(
             account_id=account_id,
-            peer_id=100,
+            peer_id=peer_id,
             peer_type="channel",
-            username="@runtime",
+            username=username,
             status="ELIGIBLE",
             topics=["technology"],
             language="ru",
@@ -95,11 +97,16 @@ async def _target(account_id: int) -> None:
     )
 
 
+async def _two_joined_targets(account_id: int) -> None:
+    await _target(account_id)
+    await _target(account_id, peer_id=101, username="@runtime_two")
+
+
 @pytest.mark.asyncio
 async def test_full_runtime_read_cycle_persists_action_and_observation(sqlite_db, monkeypatch) -> None:
     runtime = _runtime()
     monkeypatch.setattr(runtime_module, "verify_account_status_via_api", AsyncMock(return_value=None))
-    await _target(42)
+    await _two_joined_targets(42)
 
     await runtime.warmup_account(42)
 
@@ -179,7 +186,7 @@ async def test_full_runtime_shared_comment_is_one_shot(sqlite_db, monkeypatch) -
     runtime._writer = AsyncMock()
     runtime._writer.write = AsyncMock(return_value="огонь")
     runtime.telegram.send_reply = AsyncMock(return_value={"success": True, "message_id": 99})
-    await _target(42)
+    await _two_joined_targets(42)
     runtime.telegram.get_chat_history = AsyncMock(
         return_value={"result": {"messages": [{"id": 55, "message": "context post"}]}}
     )
@@ -209,7 +216,7 @@ async def test_full_runtime_unknown_is_not_retried_and_reconciles_by_id(sqlite_d
     runtime = _runtime()
     runtime.read_executor._read_messages = AsyncMock(side_effect=httpx.TimeoutException("lost outcome"))
     runtime._experiment.arm_for = AsyncMock(return_value=WarmupExperimentArm.PASSIVE)
-    await _target(42)
+    await _two_joined_targets(42)
     await runtime._ensure_program(42)
     episode = await runtime._ensure_program(42)
     await runtime._plan_next(account_id=42, now=datetime.now(UTC))
@@ -258,7 +265,7 @@ async def test_warmup_only_allows_unreserved_healthy_account(sqlite_db, monkeypa
         "verify_account_status_via_api",
         AsyncMock(return_value={"passive_only": False, "reserved_for": None, "status": 0}),
     )
-    await _target(42)
+    await _two_joined_targets(42)
     await runtime.warmup_account(42)
     await runtime._plan_next(account_id=42, now=datetime.now(UTC))
     await runtime.run_due(account_id=42, now=datetime.now(UTC) + timedelta(minutes=1))
@@ -292,6 +299,39 @@ async def test_fresh_account_discovers_targets_and_joins(sqlite_db, monkeypatch)
         episodes = conn.execute("SELECT state, json_extract(data, '$.goal') FROM warmup_episode_records").fetchall()
     assert targets and targets[0]["username"] == "@learn_python"
     assert any(row[1] == "join_target" for row in episodes)
+
+
+@pytest.mark.asyncio
+async def test_account_with_one_joined_target_joins_second_candidate(sqlite_db) -> None:
+    runtime = _runtime()
+    await _target(42)
+    await WarmupTargetRepository().upsert(
+        WarmupTarget(
+            account_id=42,
+            peer_id=200,
+            peer_type="channel",
+            username="@second_channel",
+            status="ELIGIBLE",
+            topics=["technology"],
+            language="ru",
+            discussion_allowed=False,
+            membership="not_joined",
+            created_at=NOW,
+            updated_at=NOW,
+        )
+    )
+    await runtime._ensure_program(42)
+    await runtime._plan_next(account_id=42, now=datetime.now(UTC))
+
+    with sqlite_db.get_db_connection() as conn:
+        rows = conn.execute(
+            "SELECT state, json_extract(data, '$.goal'), "
+            "json_extract(data, '$.target.username') FROM warmup_episode_records"
+        ).fetchall()
+    assert len(rows) == 1
+    assert rows[0]["state"] == "scheduled"
+    assert rows[0][1] == "join_target"
+    assert rows[0][2] == "@second_channel"
 
 
 @pytest.mark.asyncio
@@ -332,7 +372,7 @@ async def test_healthy_evidence_resumes_incident_hold(sqlite_db, monkeypatch) ->
         "verify_account_status_via_api",
         AsyncMock(return_value={"reason": None, "passive_only": False, "reserved_for": None, "status": 0}),
     )
-    await _target(42)
+    await _two_joined_targets(42)
     await runtime.warmup_account(42)
     recovered = await runtime.programs.get_or_raise(42)
     assert recovered.state == WarmupProgramState.WARMING
